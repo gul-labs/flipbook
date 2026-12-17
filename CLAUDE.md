@@ -19,7 +19,7 @@ Upstream import points are tagged: `upstream-page-flip-2.0.7`, `upstream-react-p
 ## Commands
 
 ```bash
-pnpm install            # pnpm 12.21.0; develop on Node 26 (.nvmrc). Published packages: engines >=22.18.0
+pnpm install            # pnpm 12.29.0; develop on Node 26 (.nvmrc). Published packages: engines >=22.18.0
 pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
@@ -201,8 +201,10 @@ tears the book down mid-animation.
   for the policy: dead code always goes, working code never goes to buy bytes,
   and a correctness fix may spend the headroom **and say so**.
 - **TypeScript is pinned below latest.** 6.0.3, not 7.0.2, because
-  typescript-eslint 8.72 declares `typescript: <6.1.0` and TS 7 would install
-  cleanly and then silently disable every type-aware rule. tsup 9 no longer
+  typescript-eslint (8.76.0, rechecked 2026-12-17) declares
+  `typescript: <6.1.0` and TS 7 would install cleanly and then silently
+  disable every type-aware rule. Released when a stable typescript-eslint
+  declares TypeScript 7 in its peer range. tsup 9 no longer
   injects `baseUrl` into its declaration build, so the `ignoreDeprecations`
   workaround has been removed from `tsconfig.base.json`.
 - **Provenance needs npm trusted publishing, which is not confirmed set up.**

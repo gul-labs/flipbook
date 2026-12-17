@@ -1550,8 +1550,7 @@ export class Render {
 
     if (
       this.direction === FlipDirection.BACK &&
-      this.flippingPage !== null &&
-      this.flippingPage.getDrawingDensity() === PageDensity.HARD
+      this.flippingPage?.getDrawingDensity() === PageDensity.HARD
     ) {
       setZIndexIfChanged(this.leftPage.getElement(), String(this.getSettings().startZIndex + 5));
 
@@ -1570,8 +1569,7 @@ export class Render {
 
     if (
       this.direction === FlipDirection.FORWARD &&
-      this.flippingPage !== null &&
-      this.flippingPage.getDrawingDensity() === PageDensity.HARD
+      this.flippingPage?.getDrawingDensity() === PageDensity.HARD
     ) {
       setZIndexIfChanged(this.rightPage.getElement(), String(this.getSettings().startZIndex + 5));
 

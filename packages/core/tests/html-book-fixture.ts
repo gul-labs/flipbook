@@ -111,10 +111,32 @@ const pointerCaptures = new WeakMap<Element, Set<number>>();
  * plus a missing `hasPointerCapture` made the engine treat capture as success
  * (`pointerCaptured = true` when the query is absent), so `pointerleave`
  * tests were lying. Track ids the way a real UA would.
+ *
+ * "The methods exist" is not the test for skipping the shim. jsdom 31.3 ships
+ * native `setPointerCapture` / `hasPointerCapture`, but jsdom never marks a
+ * pointer active from a dispatched `PointerEvent`, so its capture silently
+ * never takes and `hasPointerCapture` is always false. Every drag then ran the
+ * engine's capture-declined path, and the tests written for a captured drag
+ * either failed or passed against the wrong path. Probe instead: keep the
+ * environment's implementation only if capture actually holds. That also makes
+ * a second call a no-op, because the shim's own capture holds.
  */
+function captureHolds(): boolean {
+  const probe = document.createElement('div');
+  document.body.appendChild(probe);
+  try {
+    probe.setPointerCapture(1);
+    return probe.hasPointerCapture(1);
+  } catch {
+    return false;
+  } finally {
+    probe.remove();
+  }
+}
+
 export function installPointerCaptureShims(): void {
   const proto = HTMLElement.prototype;
-  if (typeof proto.hasPointerCapture === 'function') return;
+  if (typeof proto.hasPointerCapture === 'function' && captureHolds()) return;
 
   proto.setPointerCapture = function setPointerCapture(id: number): void {
     let ids = pointerCaptures.get(this);

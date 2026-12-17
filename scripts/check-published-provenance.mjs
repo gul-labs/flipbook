@@ -44,7 +44,7 @@
  *   BAD INPUT    the inputs are absent or malformed                    -> exit 1
  *
  * Which path a run took comes from changesets/action's own `has-changesets`
- * output (HAS_CHANGESETS). The pinned v2.1.2 sets it before choosing a branch:
+ * output (HAS_CHANGESETS). The pinned v2.2.0 sets it before choosing a branch:
  * 'true' means there were pending changesets, so it ran the version script and
  * opened the Version Packages PR and did NOT run the publish script; 'false'
  * means it ran the publish script. A registry outage on the versioning path
