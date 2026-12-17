@@ -6,6 +6,15 @@ import reactPlugin from 'eslint-plugin-react';
 import jsxA11y from 'eslint-plugin-jsx-a11y';
 import eslintConfigPrettier from 'eslint-config-prettier';
 import tseslint from 'typescript-eslint';
+import { createRequire } from 'node:module';
+
+// eslint-plugin-react 7.37.5 declares ESLint <=9. Under ESLint 10 its
+// `version: 'detect'` path calls `context.getFilename()`, which ESLint 10
+// removed, so any rule that asks for the React version (react/jsx-no-leaked-render
+// on a JSX `&&`) CRASHES the lint run instead of reporting. Passing the
+// installed version skips detection and stays in step with the lockfile.
+// Revisit when a stable eslint-plugin-react declares ESLint 10.
+const reactVersion = createRequire(import.meta.url)('react/package.json').version;
 
 /** Typed package + example sources — type-aware rules run here. */
 // LINT-003 (craft-audit). The TEST SUITE is type-checked by these rules too.
@@ -141,7 +150,7 @@ export default defineConfig(
       react: reactPlugin,
     },
     settings: {
-      react: { version: 'detect' },
+      react: { version: reactVersion },
     },
     rules: {
       ...hygieneRules,

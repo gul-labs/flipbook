@@ -204,9 +204,19 @@ tears the book down mid-animation.
   typescript-eslint (8.76.0, rechecked 2026-12-17) declares
   `typescript: <6.1.0` and TS 7 would install cleanly and then silently
   disable every type-aware rule. Released when a stable typescript-eslint
-  declares TypeScript 7 in its peer range. tsup 9 no longer
-  injects `baseUrl` into its declaration build, so the `ignoreDeprecations`
-  workaround has been removed from `tsconfig.base.json`.
+  declares TypeScript 7 in its peer range. tsup 9 no longer injects
+  `baseUrl` into its declaration build, so the `ignoreDeprecations`
+  workaround has been removed from `tsconfig.base.json`. Also held on
+  2026-12-17: `next` at 16.5.2 in `examples/nextjs`, because 16.5.3 was under
+  the 24-hour `minimumReleaseAge`; take it at the next refresh.
+- **ESLint 10 runs plugins that declare ESLint ≤9.** `eslint-plugin-react`
+  7.37.5 and `eslint-plugin-jsx-a11y` 6.10.2 are the latest releases, and
+  neither lists ESLint 10 in its peer range, so `pnpm peers check` reports
+  them. Both are verified to report under ESLint 10, with one exception that
+  is worked around: react's `version: 'detect'` called an API ESLint 10
+  removed and crashed the run on any JSX `&&`, so `eslint.config.mjs` passes
+  the installed React version instead. Lift this when both plugins declare
+  ESLint 10.
 - **Provenance needs npm trusted publishing, which is not confirmed set up.**
   pnpm 12 publishes natively and ignores `NPM_CONFIG_PROVENANCE`, so an
   attestation now comes only from the OIDC trusted-publisher exchange, matching
