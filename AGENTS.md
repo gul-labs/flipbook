@@ -318,12 +318,13 @@ Upstream import points are tagged: `upstream-page-flip-2.0.7`, `upstream-react-p
 ## Commands
 
 ```bash
-pnpm install            # pnpm 10.34.5, Node >=22.18.0 (.nvmrc pins 24)
+pnpm install            # pnpm 12.29.0; develop on Node 26 (.nvmrc); published engines >=22.18.0
 pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
 pnpm lint               # eslint flat config, repo-wide
 pnpm size               # size-limit on the packed html engine (69 kB raw / 16.8 kB brotli / 19 kB gzip)
+pnpm lint:canary        # proves each ESLint plugin still reports (part of quality:ci)
 node ./scripts/check-isolated-types.mjs   # pnpm-isolated consumer type fixture
 ```
 
@@ -357,8 +358,12 @@ pnpm test:e2e
 ```
 
 Golden screenshot baselines are per-platform and both sets are committed;
-CI compares against the `-linux` ones. Regenerate those in CI's own container
-with `pnpm test:e2e:golden:update:linux` (see `e2e/README.md`).
+CI compares against the `-linux` ones. Regenerate those in the official
+Playwright image for the pinned version (a stand-in for CI's `ubuntu-latest`
+runner, not the same environment) with `pnpm test:e2e:golden:update:linux`, or
+compare the committed set without regenerating with `pnpm test:e2e:golden:linux`
+(see `e2e/README.md`). Heavy runs on the owner's laptop go through
+`/Volumes/SSD/code/work/_wt/gate-slot.sh <label> -- <command>`.
 
 ## Architecture
 
@@ -497,20 +502,25 @@ tears the book down mid-animation.
   `docs/QUALITY.md` for the measured comparison, and `AGENTS.md` §2
   for the policy: dead code always goes, working code never goes to buy bytes,
   and a correctness fix may spend the headroom **and say so**.
-- **TypeScript is pinned below latest.** 6.0.3, not 7.0.2, because
-  typescript-eslint 8.72 declares `typescript: <6.1.0` and TS 7 would install
-  cleanly and then silently disable every type-aware rule. tsup 9 no longer
-  injects `baseUrl` into its declaration build, so the `ignoreDeprecations`
-  workaround has been removed from `tsconfig.base.json`.
-- **The release path needs an `NPM_TOKEN` secret.** Publishing uses the token +
-  provenance path, matching `gul-labs/any-llm`. Moving to npm trusted publishing
-  is worthwhile but needs per-package setup on npmjs.com first — see
-  `RELEASING.md`.
-- **pnpm is 10.34.5, not 11.** pnpm 11 enables `minimumReleaseAge` by default,
-  which rejects lockfile entries for anything published in the last day — so CI
-  would fail `--frozen-lockfile` on someone else's release schedule. Note this
-  diverges from any-llm (pnpm 9 / Node 20); the fix there is to bring that repo
-  up, since Node 20 went end-of-life in April 2026.
+- **Dependency holds live in `docs/DEPENDENCIES.md`**, each with its reason,
+  evidence and what lifts it; recheck them at every refresh. As of 2026-12-18:
+  TypeScript stays on 6.0.3 because typescript-eslint (8.76.0) supports only
+  `<6.1.0` and aborts on TS 7 ("does not support TS 7.0", probed); `pnpm
+preflight` enforces the peer range, so do not bump TypeScript past it.
+  ESLint is on 10 although eslint-plugin-react and eslint-plugin-jsx-a11y have
+  not declared it: allowed by the owner's dependency standard because
+  `pnpm lint:canary` proves every plugin still reports. Keep
+  `settings.react.version` explicit in `eslint.config.mjs`; `'detect'` crashes
+  under ESLint 10.
+- **pnpm 12.29.0** (`packageManager`), with settings only in
+  `pnpm-workspace.yaml`. `minimumReleaseAge: 1440` is explicit, so it is strict:
+  nothing published in the last 24 hours can enter the lockfile, and a
+  just-released dependency has to wait. The lockfile has two YAML documents
+  (the first locks pnpm itself); `scripts/audit.mjs` handles both.
+- **Publishing uses npm trusted publishing (OIDC), with no token.** Each
+  package needs a trusted publisher configured on npmjs.com first, which
+  `RELEASING.md` records as not yet confirmed; a published version must carry
+  provenance, and the Release workflow checks that after publishing.
 
 ## Deferred design work
 
@@ -521,6 +531,6 @@ a headless state controller is the right one, which is not the obvious answer.
 
 ## Releasing and licensing
 
-Publishing runs from `.github/workflows/release.yml` (Changesets + npm provenance) on pushes to `main`, never from a laptop. Both packages move together (`fixed` in `.changeset/config.json`). The first 3.0.0 publish comes from the already-committed versions with no pending changeset; later releases go through `pnpm exec changeset`.
+Publishing runs from `.github/workflows/release.yml` (Changesets + npm trusted publishing; provenance verified after publish) on pushes to `main`, never from a laptop. Both packages move together (`fixed` in `.changeset/config.json`). The first 3.0.0 publish comes from the already-committed versions with no pending changeset; later releases go through `pnpm exec changeset`.
 
 `LICENSE`/`NOTICE` must keep the upstream Nodlik MIT notices verbatim alongside GulLabs' own, and the README must keep the "forked from" attribution. Every engine fix should reference its upstream issue in `CHANGELOG.md`, and any change to the drop-in `HTMLFlipBook` prop surface must be documented in `MIGRATION.md`.
