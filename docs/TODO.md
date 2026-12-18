@@ -127,8 +127,13 @@ other locked surface and need an explicit contract amendment before code.
       2026-12-17). Failure mode: under heavy machine load (load average ~150 on
       12 cores) one crossed Vitest's 5 s default and failed `quality:full`
       once with `TestTimeoutError`; a rerun passed. Not a Node 26 regression.
-      Profile where the time goes (likely the resolved-style copy onto the
-      frame canvas under jsdom) before touching the timeout.
+      Re-measured 2026-12-18 at load ~70: the whole file runs in 10.5 s, of
+      which 57% is jsdom environment setup, and each "video fold copy" test
+      takes 134–688 ms, roughly 7x under the 5 s limit. So the cause was the
+      machine (load 150–450 from parallel sessions), not the tests; nothing in
+      them polls or waits. Leave the timeout alone. Worth doing only if they
+      creep up: profile `newTemporaryCopy` (the resolved-style copy onto the
+      frame canvas is the likely cost under jsdom).
 
 ---
 
