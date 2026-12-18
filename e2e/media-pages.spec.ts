@@ -15,6 +15,7 @@ interface Demo {
   book: {
     flipNext(): boolean;
     turnToPage(page: number): void;
+    updateFromHtml(items: HTMLElement[]): void;
     getCurrentPageIndex(): number;
     getState(): string;
     on(event: string, cb: (e: { data: unknown }) => void): unknown;
@@ -215,13 +216,41 @@ test('attaching the policy stops a loop that was already running on a hidden pag
   page,
 }) => {
   await open(page);
-  await page.evaluate(() => {
-    (window as unknown as { mediaDemo: Demo }).mediaDemo.detach();
+  // One step: once detached, WebKit may start the loop before a second call.
+  await page.evaluate(async () => {
+    const { loop, detach } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    detach();
+    if (loop.paused) await loop.play();
   });
-  await startLoopUnasked(page);
   expect(await loopPaused(page)).toBe(false);
   await page.evaluate(() => {
     (window as unknown as { mediaDemo: Demo }).mediaDemo.attach();
   });
   expect(await loopPaused(page)).toBe(true);
+});
+
+test('a page that IS the video gets the same loop rules', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { book, loop, detach, attach } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    detach();
+    const video = document.createElement('video');
+    video.className = 'page';
+    video.id = 'video-page';
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.srcObject = loop.srcObject;
+    const pages = [...book.getBlockElement().querySelectorAll<HTMLElement>('.page')];
+    book.updateFromHtml(pages.map((el, i) => (i === 1 ? video : el)));
+    if (video.paused) await video.play();
+    attach();
+  });
+  const paused = (): Promise<boolean> =>
+    page.evaluate(() => document.querySelector<HTMLVideoElement>('#video-page')?.paused ?? false);
+  expect(await paused()).toBe(true);
+  await goTo(page, 1);
+  await expect.poll(paused).toBe(false);
+  await goTo(page, 0);
+  await expect.poll(paused).toBe(true);
 });

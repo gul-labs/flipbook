@@ -42,8 +42,15 @@ const EMBED_PAUSE: ReadonlyArray<[RegExp, string]> = [
   [/^https:\/\/player\.vimeo\.com$/, JSON.stringify({ method: 'pause' })],
 ];
 
+/** `root` itself included: a page may BE the `<video>` or the `<iframe>`. */
+function within<T extends Element>(root: ParentNode, selector: string): T[] {
+  const found = Array.from(root.querySelectorAll<T>(selector));
+  if (root instanceof Element && root.matches(selector)) found.unshift(root as T);
+  return found;
+}
+
 function mediaIn(root: ParentNode): HTMLMediaElement[] {
-  return Array.from(root.querySelectorAll<HTMLMediaElement>('video, audio'));
+  return within<HTMLMediaElement>(root, 'video, audio');
 }
 
 function isAudible(media: HTMLMediaElement): boolean {
@@ -58,7 +65,7 @@ function isAudible(media: HTMLMediaElement): boolean {
  * target origin is always the frame's exact origin, never `'*'`.
  */
 export function pauseEmbeds(root: ParentNode): void {
-  for (const frame of Array.from(root.querySelectorAll<HTMLIFrameElement>('iframe[src]'))) {
+  for (const frame of within<HTMLIFrameElement>(root, 'iframe[src]')) {
     let origin: string;
     try {
       origin = new URL(frame.src).origin;
@@ -148,8 +155,9 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   // `srcObject` is a MediaStream once it has a frame, with no `autoplay`
   // attribute and no script call; an author's `autoplay` does the same. So a
   // decorative loop that starts, whoever started it, is paused again unless
-  // its page is on screen and motion is welcome. During a turn the incoming
-  // page is not on screen yet: its loop starts on arrival, like any other.
+  // its page is current and motion is welcome. During a turn that means the
+  // outgoing page: its loop keeps running. The incoming page may already show
+  // under the fold, but its loop waits until the turn completes.
   //
   // Media with sound or controls is left alone. The reader or a host button
   // may have started it, and a `play` event does not say who did.
