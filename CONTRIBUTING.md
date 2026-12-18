@@ -13,7 +13,9 @@ intersection of their own `engines`; jsdom, tsup, vitest and size-limit skip
 the odd lines), but only 26 is exercised. Use `nvm use` / `fnm use` so local
 Node matches CI. This is separate from what the **published** packages need:
 `@gullabs/flipbook-core` and `@gullabs/react-flipbook` declare their own
-`engines` (`>=22.18.0`), unchanged.
+`engines` (`>=22.18.0`), unchanged. CI's `engines-minimum` job builds on
+Node 26 and then loads the packed packages on exactly Node 22.18.0 (Node ESM,
+CJS and a `tsc` consumer), so that floor is exercised, not just declared.
 
 Package manager is **pnpm 12.29.0** (see `packageManager` in the root
 `package.json`; any pnpm on your PATH switches to it). pnpm settings live only

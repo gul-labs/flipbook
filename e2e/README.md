@@ -124,6 +124,15 @@ That script stages a clean copy of the worktree, installs and builds inside
 macOS baselines to Linux names: font rasterisation and antialiasing differ, and
 you would be blessing a diff you never looked at.
 
+To check the committed Linux set without touching it (after a Playwright or
+browser upgrade, say), run the same staged suite in compare mode. It stages
+the snapshot folder from `HEAD`, so local baseline edits take no part, and a
+missing baseline fails instead of being written (`--update-snapshots=none`):
+
+```bash
+pnpm test:e2e:golden:linux
+```
+
 Update the macOS set with `pnpm test:e2e:golden:update`.
 
 **Review every baseline change.** A changed golden is either a real rendering
