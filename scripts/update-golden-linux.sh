@@ -47,7 +47,8 @@ tar --exclude=node_modules \
 echo "Running golden suite in ${IMAGE}…"
 # The Playwright webServer command shells out to `pnpm`, which is not in the
 # image. Corepack used to provide it, but Node stopped bundling corepack in
-# v25, and the v1.65 images ship Node 26. Install the pinned pnpm with the
+# v25, and the v1.65+ images ship Node 26 (v1.66.0: 26.15.0, from the
+# Playwright repo's NODE_VERSION). Install the pinned pnpm with the
 # image's own npm instead, so `pnpm` is on PATH for the webServer too.
 docker run --rm -v "$STAGE":/work -w /work -e CI=1 -e PNPM_VERSION="$PNPM_VERSION" "$IMAGE" bash -lc '
   set -euo pipefail

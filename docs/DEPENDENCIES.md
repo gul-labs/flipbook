@@ -25,7 +25,9 @@ this list at every dependency refresh. Last refresh: 2026-12-17.
   content, audits both (as `pnpm audit` does), and fails closed if the shape is
   ambiguous.
 - **Node 26** for development and CI (`.nvmrc`). The published packages declare
-  their own `engines` (`>=22.18.0`). See `CONTRIBUTING.md`.
+  their own `engines` (`>=22.18.0`); CI's `engines-minimum` job loads the packed
+  packages on exactly that Node. `@types/node` is a root devDependency on the
+  same major as `.nvmrc` (26) and moves with it. See `CONTRIBUTING.md`.
 
 ## Holds
 

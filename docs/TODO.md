@@ -120,6 +120,15 @@ other locked surface and need an explicit contract amendment before code.
       on consumer-rendered roots (two-owner DOM). Cleaner ownership is
       4.0-shaped and breaking for DOM-selector consumers; design first — not
       active implementation.
+- [ ] **Slow video fold-copy unit tests** —
+      `packages/core/tests/live-faces-guarantees.test.ts:693` and its
+      neighbours in "video fold copy" take 0.5–2.5 s each, all synchronous
+      jsdom work (the file takes ~18 s on both Node 24 and 26, measured
+      2026-12-17). Failure mode: under heavy machine load (load average ~150 on
+      12 cores) one crossed Vitest's 5 s default and failed `quality:full`
+      once with `TestTimeoutError`; a rerun passed. Not a Node 26 regression.
+      Profile where the time goes (likely the resolved-style copy onto the
+      frame canvas under jsdom) before touching the timeout.
 
 ---
 
