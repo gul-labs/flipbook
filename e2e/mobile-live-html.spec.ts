@@ -254,7 +254,7 @@ test.describe('F01 live HTML mobile-reader fixture', () => {
       return {
         token,
         sheetText: sheet?.textContent ?? '',
-        sheetOutsidePages: sheet !== null && sheet.closest('.stf__item') === null,
+        sheetOutsidePages: sheet?.closest('.stf__item') === null,
       };
     });
     expect(highlight.token).toMatch(/^sample-en-/);

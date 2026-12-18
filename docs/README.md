@@ -16,6 +16,7 @@ removed ([ADR 0002](./adr/0002-remove-canvas-mode.md)).
 | [ABSTRACTION-BOUNDARY.md](./ABSTRACTION-BOUNDARY.md)                 | Why the façade answers questions; class pairs collapsed                               |
 | [WEBGL_RENDERER.md](./WEBGL_RENDERER.md)                             | Deferred 3D renderer analysis (wrong seam = `Render`)                                 |
 | [QUALITY.md](./QUALITY.md)                                           | Bundle-size policy, measured baseline, open frame-time gate                           |
+| [DEPENDENCIES.md](./DEPENDENCIES.md)                                 | pnpm 12 settings, supply-chain rules, dependency holds and why                        |
 | [adr/0002](./adr/0002-remove-canvas-mode.md)                         | Canvas mode removed                                                                   |
 | [adr/0003](./adr/0003-flip-event-semantics.md)                       | `flip` fires only when the page index changes                                         |
 | [adr/0004](./adr/0004-media-pages.md)                                | Media in leaves: engine copies safely, host owns playback                             |
