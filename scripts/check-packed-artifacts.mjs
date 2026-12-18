@@ -275,9 +275,9 @@ if (prePacked === undefined) mkdirSync(packDir, { recursive: true });
 else console.log(`using pre-packed tarballs from ${prePacked}`);
 
 for (const pkg of PACKAGES) {
-  // This runs each package's `prepack`, i.e. a full rebuild — `pnpm pack` has
-  // no `--ignore-scripts`. That matches what `changeset publish` does, so it is
-  // the honest thing to measure, but note the coupling: anything that fails the
+  // Default mode deliberately runs each package's `prepack`, i.e. a full
+  // rebuild (no `--ignore-scripts`). That matches what `changeset publish`
+  // does, so it is the honest thing to measure, but note the coupling: anything that fails the
   // core build (the size ceiling in `pack-html-engine.mjs`, for one) fails this
   // gate before a single tarball assertion runs, and the error you see will be
   // the build's, not a packaging defect.
