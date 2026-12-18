@@ -264,8 +264,15 @@ const PACKAGES = [
 
 console.log(`packed-artifact check (${work})`);
 
-const packDir = join(work, 'tarballs');
-mkdirSync(packDir, { recursive: true });
+// FLIPBOOK_PACKED_DIR: check tarballs that were already packed there instead of
+// packing now. CI's `engines-minimum` job packs on the development Node and
+// then runs this check on the oldest Node the packages declare, so the build
+// tools never run on that Node and what is checked is what would be
+// published. Both tarballs must be present; a missing one fails below.
+const prePacked = process.env.FLIPBOOK_PACKED_DIR;
+const packDir = prePacked ?? join(work, 'tarballs');
+if (prePacked === undefined) mkdirSync(packDir, { recursive: true });
+else console.log(`using pre-packed tarballs from ${prePacked}`);
 
 for (const pkg of PACKAGES) {
   // This runs each package's `prepack`, i.e. a full rebuild — `pnpm pack` has
@@ -274,7 +281,9 @@ for (const pkg of PACKAGES) {
   // core build (the size ceiling in `pack-html-engine.mjs`, for one) fails this
   // gate before a single tarball assertion runs, and the error you see will be
   // the build's, not a packaging defect.
-  run('pnpm', ['--filter', pkg.name, 'pack', '--pack-destination', packDir], { cwd: root });
+  if (prePacked === undefined) {
+    run('pnpm', ['--filter', pkg.name, 'pack', '--pack-destination', packDir], { cwd: root });
+  }
   const tarball = join(
     packDir,
     `${pkg.name.replace('@', '').replace('/', '-')}-${JSON.parse(readFileSync(join(root, pkg.dir, 'package.json'), 'utf8')).version}.tgz`,

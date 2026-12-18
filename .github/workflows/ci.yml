@@ -94,11 +94,13 @@ jobs:
         run: pnpm quality:examples
 
   # The published packages declare `engines.node: ">=22.18.0"`, but every
-  # other job runs Node 26 (`.nvmrc`). This one builds on Node 26, then loads
-  # what npm would publish under the oldest Node a consumer may use: Node ESM,
-  # Node CJS and a `tsc` consumer, via scripts/check-packed-artifacts.mjs. The
-  # dev toolchain itself needs Node ^22.22.2 (root `engines`), so only the
-  # consumer side runs on the minimum.
+  # other job runs Node 26 (`.nvmrc`). This one packs both packages on Node 26
+  # (their `prepack` rebuild included, as a publish would), then loads those
+  # tarballs under the oldest Node a consumer may use: Node ESM, Node CJS and
+  # a `tsc` consumer, via scripts/check-packed-artifacts.mjs with
+  # FLIPBOOK_PACKED_DIR. No build tool runs on the minimum: the dev toolchain
+  # needs Node ^22.22.2 (root `engines`), and a build there would test the
+  # wrong artifacts.
   engines-minimum:
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -117,8 +119,11 @@ jobs:
       - name: Install workspace
         run: pnpm install --frozen-lockfile
 
-      - name: Build packages (Node 26)
-        run: pnpm build
+      - name: Pack packages (Node 26)
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed"
+          pnpm --filter @gullabs/flipbook-core pack --pack-destination "$RUNNER_TEMP/packed"
+          pnpm --filter @gullabs/react-flipbook pack --pack-destination "$RUNNER_TEMP/packed"
 
       # Keeps MIN_NODE honest: fails when a package's engines minimum moves
       # and this job does not.
@@ -142,7 +147,7 @@ jobs:
       - name: Packed artifacts on the minimum Node
         run: |
           test "$(node -v)" = "v${MIN_NODE}"
-          node scripts/check-packed-artifacts.mjs
+          FLIPBOOK_PACKED_DIR="$RUNNER_TEMP/packed" node scripts/check-packed-artifacts.mjs
 
   e2e:
     needs: [verify]
