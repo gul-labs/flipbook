@@ -94,4 +94,6 @@ book.on('flip', report);
 report();
 
 // Test harness handle (e2e/media-pages.spec.ts); not consumer teaching material.
-Object.assign(window, { mediaDemo: { book, detach, loop, clip, narration } });
+Object.assign(window, {
+  mediaDemo: { book, detach, attach: () => attachMediaPolicy(book), loop, clip, narration },
+});

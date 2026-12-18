@@ -21,6 +21,8 @@ interface Demo {
     getBoundsRect(): { left: number; top: number; width: number; height: number };
     getBlockElement(): HTMLElement;
   };
+  detach(): void;
+  attach(): () => void;
   loop: HTMLVideoElement;
   clip: HTMLVideoElement;
   narration: HTMLAudioElement;
@@ -154,12 +156,20 @@ test('a muted loop starts on arrival, runs through the turn, and stops when its 
   });
 });
 
-/** Start the loop the way a platform does: not through the policy. */
+/**
+ * Start the loop the way a platform does: not through the policy. Resolves only
+ * once `play` fired, so a browser that refused the start fails the test instead
+ * of looking like a loop that was stopped.
+ */
 async function startLoopUnasked(page: Page): Promise<void> {
   await page.evaluate(async () => {
     const { loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const started = new Promise((resolve) => {
+      loop.addEventListener('play', resolve, { once: true });
+    });
     // Rejects with AbortError when the policy pauses it again.
-    await loop.play().catch(() => {});
+    loop.play().catch(() => {});
+    await started;
   });
 }
 
@@ -199,4 +209,19 @@ test('a loop started by anything but the policy is stopped while its page is hid
   // On arrival the policy starts it itself, and that start stands.
   await goTo(page, 1);
   await expect.poll(() => loopPaused(page)).toBe(false);
+});
+
+test('attaching the policy stops a loop that was already running on a hidden page', async ({
+  page,
+}) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as unknown as { mediaDemo: Demo }).mediaDemo.detach();
+  });
+  await startLoopUnasked(page);
+  expect(await loopPaused(page)).toBe(false);
+  await page.evaluate(() => {
+    (window as unknown as { mediaDemo: Demo }).mediaDemo.attach();
+  });
+  expect(await loopPaused(page)).toBe(true);
 });

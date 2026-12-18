@@ -18,13 +18,18 @@
  *   screen, so a hidden page stops decoding (R-6). `turnToPage` jumps have no
  *   turn and no `changeState`, so this is also what covers them.
  * - **Arrival**: start muted decorative loops (`muted` + `loop`) on pages that
- *   came on screen, unless the reader prefers reduced motion. Nothing with
- *   sound ever starts on its own (WCAG 1.4.2, browser autoplay policy).
+ *   came on screen, unless the reader prefers reduced motion. This
+ *   module never starts sound, only resumes what a turn paused (WCAG 1.4.2).
+ * - **Stray loops**: a decorative loop (no `controls`) that something else
+ *   started is paused again on a hidden page or under reduced motion.
  */
 import type { PageFlip } from '@gullabs/flipbook-core';
 
 export interface MediaPolicyOptions {
-  /** Start `muted loop` media when its page arrives. Default `true`. */
+  /**
+   * Start `muted loop` media when its page arrives, and stop decorative loops
+   * that start elsewhere. `false` leaves starting loops to you. Default `true`.
+   */
   autoplayMutedLoops?: boolean;
 }
 
@@ -78,14 +83,9 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   const leaves = (indices: readonly number[]): HTMLElement[] =>
     indices.map((i) => book.getPageElement(i)).filter((el): el is HTMLElement => el !== null);
 
-  // Plays this policy asked for. Their `play` event is let through by `onPlay`.
-  const requested = new Set<HTMLMediaElement>();
-  const requestPlay = (media: HTMLMediaElement): void => {
-    requested.add(media);
-    media.play().catch(() => {
-      requested.delete(media);
-    });
-  };
+  // A decorative loop: no sound, and no controls for the reader to start it.
+  const isDecorativeLoop = (media: HTMLMediaElement): boolean =>
+    media.muted && media.loop && !media.controls;
 
   const startLoops = (pages: readonly number[]): void => {
     if (!autoplayMutedLoops || reducedMotion?.matches === true) return;
@@ -94,7 +94,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
         if (media.muted && media.loop && media.paused) {
           // Rejected when the platform refuses (Low Power Mode, a WebView that
           // requires a gesture). The poster stays up; nothing to recover.
-          requestPlay(media);
+          media.play().catch(() => {});
         }
       }
     }
@@ -123,7 +123,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
       for (const media of pausedByTurn) {
         // Resuming media the reader already started is allowed once the page
         // has had a user gesture; if the platform refuses, it stays paused.
-        if (media.isConnected) requestPlay(media);
+        if (media.isConnected) media.play().catch(() => {});
       }
     }
     pausedByTurn.clear();
@@ -143,37 +143,30 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
     startLoops(arrived);
   };
 
-  // Not calling `play()` is not enough to keep the promises above: a platform
-  // can start media itself. Linux WebKit (Playwright 1.66) starts a `<video>`
-  // whose `srcObject` is a MediaStream once it has a frame, with no `autoplay`
-  // attribute and no script call; an author's `autoplay` does the same. So
-  // every `play` on the book is checked. It stands if this policy asked for it.
-  // Otherwise it is undone when it breaks a rule: sound, a hidden page, or a
-  // loop the reader's reduced-motion setting (or `autoplayMutedLoops: false`)
-  // rules out. Two kinds of media are told apart:
-  // - A decorative loop (`muted loop`, no `controls`) gives the reader no way
-  //   to start it, so only this policy starts it, gesture or not. User
-  //   activation cannot settle it: a click on "next" (or a test driver's
-  //   evaluate) is activation too, and WebKit starts the stream inside it.
-  // - Anything else may have been started by the reader (native controls, a
-  //   host button calling `play()`), so a play during user activation stands.
-  // Typed as optional on purpose: lib.dom declares it always present, but
-  // Safari before 16.4 and older WebViews do not have it.
-  const activation = (navigator as { userActivation?: UserActivation }).userActivation;
-  const onPlay = (event: Event): void => {
-    const media = event.target;
-    if (!(media instanceof HTMLMediaElement)) return;
-    if (requested.delete(media)) return;
-    const decorative = media.muted && media.loop && !media.controls;
-    // No UserActivation API (older engines): do not fight what may be the reader.
-    if (!decorative && (activation === undefined || activation.isActive)) return;
+  // Not calling `play()` is not enough to keep a loop still: a platform can
+  // start it. Linux WebKit (Playwright 1.66) starts a `<video>` whose
+  // `srcObject` is a MediaStream once it has a frame, with no `autoplay`
+  // attribute and no script call; an author's `autoplay` does the same. So a
+  // decorative loop that starts, whoever started it, is paused again unless
+  // its page is on screen and motion is welcome. During a turn the incoming
+  // page is not on screen yet: its loop starts on arrival, like any other.
+  //
+  // Media with sound or controls is left alone. The reader or a host button
+  // may have started it, and a `play` event does not say who did.
+  const stopStrayLoop = (media: HTMLMediaElement): void => {
+    // `autoplayMutedLoops: false` leaves starting loops to the host.
+    if (!autoplayMutedLoops || media.paused || !isDecorativeLoop(media)) return;
     const onScreen = leaves(shown).some((leaf) => leaf.contains(media));
-    const motionRuledOut = !autoplayMutedLoops || reducedMotion?.matches === true;
-    if (isAudible(media) || !onScreen || motionRuledOut) media.pause();
+    if (!onScreen || reducedMotion?.matches === true) media.pause();
+  };
+  const onPlay = (event: Event): void => {
+    if (event.target instanceof HTMLMediaElement) stopStrayLoop(event.target);
   };
   const block = book.getBlockElement();
   // `play` does not bubble; capture sees it on every leaf in the block.
   block.addEventListener('play', onPlay, true);
+  // Loops that started before this policy was attached.
+  mediaIn(block).forEach(stopStrayLoop);
 
   book.on('changeState', onChangeState);
   book.on('flip', reconcile);
@@ -183,7 +176,6 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
 
   return () => {
     block.removeEventListener('play', onPlay, true);
-    requested.clear();
     book.off('changeState', onChangeState);
     book.off('flip', reconcile);
     book.off('changeOrientation', reconcile);
