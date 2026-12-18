@@ -297,8 +297,9 @@ describe('consumer: settings surface', () => {
   test('readingDirection rtl is accepted and reported', () => {
     const { book, destroy } = loadBook({ readingDirection: 'rtl' });
     expect(book.getSettings().readingDirection).toBe('rtl');
-    // Index-ordered navigation (not mirrored coords) — use turnToPage while
-    // flipNext is blocked by P7 COLLINEAR_SEGMENTS.
+    // Index-ordered navigation (not mirrored coords): turnToPage moves by
+    // index whatever the reading direction. (This used to say flipNext was
+    // blocked by P7 COLLINEAR_SEGMENTS; that is fixed, API-CONTRACT §4 B1.)
     book.turnToPage(1);
     expect(book.getCurrentPageIndex()).toBe(1);
     destroy();

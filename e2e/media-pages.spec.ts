@@ -15,12 +15,15 @@ interface Demo {
   book: {
     flipNext(): boolean;
     turnToPage(page: number): void;
+    updateFromHtml(items: HTMLElement[]): void;
     getCurrentPageIndex(): number;
     getState(): string;
     on(event: string, cb: (e: { data: unknown }) => void): unknown;
     getBoundsRect(): { left: number; top: number; width: number; height: number };
     getBlockElement(): HTMLElement;
   };
+  detach(): void;
+  attach(): () => void;
   loop: HTMLVideoElement;
   clip: HTMLVideoElement;
   narration: HTMLAudioElement;
@@ -154,12 +157,100 @@ test('a muted loop starts on arrival, runs through the turn, and stops when its 
   });
 });
 
+/**
+ * Start the loop the way a platform does: not through the policy. Resolves only
+ * once `play` fired, so a browser that refused the start fails the test instead
+ * of looking like a loop that was stopped.
+ */
+async function startLoopUnasked(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const { loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const started = new Promise((resolve) => {
+      loop.addEventListener('play', resolve, { once: true });
+    });
+    // Rejects with AbortError when the policy pauses it again.
+    loop.play().catch(() => {});
+    await started;
+  });
+}
+
+const loopPaused = (page: Page): Promise<boolean> =>
+  page.evaluate(() => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.paused);
+
 test('reduced motion: the loop does not start on its own', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page);
   await goTo(page, 1);
+  // Linux WebKit starts a MediaStream video by itself the moment it has a
+  // frame (`canplay`), so the check only means something after that.
+  await page.waitForFunction(
+    () => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.readyState >= 3,
+  );
   await page.waitForTimeout(300);
+  expect(await loopPaused(page)).toBe(true);
+
+  // Same start, forced, so every browser exercises it and not only the one
+  // that does it by itself.
+  await startLoopUnasked(page);
+  await expect.poll(() => loopPaused(page)).toBe(true);
+});
+
+test('a loop started by anything but the policy is stopped while its page is hidden', async ({
+  page,
+}) => {
+  await open(page);
   expect(
-    await page.evaluate(() => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.paused),
-  ).toBe(true);
+    await page.evaluate(() =>
+      (window as unknown as { mediaDemo: Demo }).mediaDemo.book.getCurrentPageIndex(),
+    ),
+  ).toBe(0);
+  await startLoopUnasked(page);
+  await expect.poll(() => loopPaused(page)).toBe(true);
+
+  // On arrival the policy starts it itself, and that start stands.
+  await goTo(page, 1);
+  await expect.poll(() => loopPaused(page)).toBe(false);
+});
+
+test('attaching the policy stops a loop that was already running on a hidden page', async ({
+  page,
+}) => {
+  await open(page);
+  // One step: once detached, WebKit may start the loop before a second call.
+  await page.evaluate(async () => {
+    const { loop, detach } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    detach();
+    if (loop.paused) await loop.play();
+  });
+  expect(await loopPaused(page)).toBe(false);
+  await page.evaluate(() => {
+    (window as unknown as { mediaDemo: Demo }).mediaDemo.attach();
+  });
+  expect(await loopPaused(page)).toBe(true);
+});
+
+test('a page that IS the video gets the same loop rules', async ({ page }) => {
+  await open(page);
+  await page.evaluate(async () => {
+    const { book, loop, detach, attach } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    detach();
+    const video = document.createElement('video');
+    video.className = 'page';
+    video.id = 'video-page';
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.srcObject = loop.srcObject;
+    const pages = [...book.getBlockElement().querySelectorAll<HTMLElement>('.page')];
+    book.updateFromHtml(pages.map((el, i) => (i === 1 ? video : el)));
+    if (video.paused) await video.play();
+    attach();
+  });
+  const paused = (): Promise<boolean> =>
+    page.evaluate(() => document.querySelector<HTMLVideoElement>('#video-page')?.paused ?? false);
+  expect(await paused()).toBe(true);
+  await goTo(page, 1);
+  await expect.poll(paused).toBe(false);
+  await goTo(page, 0);
+  await expect.poll(paused).toBe(true);
 });

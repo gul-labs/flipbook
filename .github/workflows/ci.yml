@@ -39,9 +39,9 @@ jobs:
       - name: Scan for secrets
         run: gitleaks detect --source . -v --redact
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: pnpm
@@ -80,9 +80,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: pnpm
@@ -93,6 +93,62 @@ jobs:
       - name: Build examples
         run: pnpm quality:examples
 
+  # The published packages declare `engines.node: ">=22.18.0"`, but every
+  # other job runs Node 26 (`.nvmrc`). This one packs both packages on Node 26
+  # (their `prepack` rebuild included, as a publish would), then loads those
+  # tarballs under the oldest Node a consumer may use: Node ESM, Node CJS and
+  # a `tsc` consumer, via scripts/check-packed-artifacts.mjs with
+  # FLIPBOOK_PACKED_DIR. No build tool runs on the minimum: the dev toolchain
+  # needs Node ^22.22.2 (root `engines`), and a build there would test the
+  # wrong artifacts.
+  engines-minimum:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MIN_NODE: '22.18.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: pnpm
+
+      - name: Install workspace
+        run: pnpm install --frozen-lockfile
+
+      - name: Pack packages (Node 26)
+        run: |
+          mkdir -p "$RUNNER_TEMP/packed"
+          pnpm --filter @gullabs/flipbook-core pack --pack-destination "$RUNNER_TEMP/packed"
+          pnpm --filter @gullabs/react-flipbook pack --pack-destination "$RUNNER_TEMP/packed"
+
+      # Keeps MIN_NODE honest: fails when a package's engines minimum moves
+      # and this job does not.
+      - name: MIN_NODE matches the published engines minimum
+        run: |
+          node -e '
+            const min = process.env.MIN_NODE;
+            for (const dir of ["packages/core", "packages/react"]) {
+              const range = require("./" + dir + "/package.json").engines.node;
+              if (range !== ">=" + min) {
+                console.error(dir + ": engines.node is " + JSON.stringify(range) + ", but MIN_NODE is " + min);
+                process.exit(1);
+              }
+            }
+          '
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ env.MIN_NODE }}
+
+      - name: Packed artifacts on the minimum Node
+        run: |
+          test "$(node -v)" = "v${MIN_NODE}"
+          FLIPBOOK_PACKED_DIR="$RUNNER_TEMP/packed" node scripts/check-packed-artifacts.mjs
+
   e2e:
     needs: [verify]
     runs-on: ubuntu-latest
@@ -100,9 +156,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: pnpm

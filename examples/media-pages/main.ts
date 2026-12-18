@@ -22,7 +22,7 @@ const narration = mediaSlot('audio', HTMLAudioElement);
 // so a crafted link cannot point the page at another origin or a script URL.
 const file = params.get('video');
 const fileUrl = file === null ? null : new URL(file, window.location.href);
-if (fileUrl !== null && fileUrl.origin === window.location.origin) {
+if (fileUrl?.origin === window.location.origin) {
   clip.src = fileUrl.href;
 } else {
   clip.srcObject = media.withSound;
@@ -94,4 +94,6 @@ book.on('flip', report);
 report();
 
 // Test harness handle (e2e/media-pages.spec.ts); not consumer teaching material.
-Object.assign(window, { mediaDemo: { book, detach, loop, clip, narration } });
+Object.assign(window, {
+  mediaDemo: { book, detach, attach: () => attachMediaPolicy(book), loop, clip, narration },
+});

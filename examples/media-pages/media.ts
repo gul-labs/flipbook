@@ -18,13 +18,18 @@
  *   screen, so a hidden page stops decoding (R-6). `turnToPage` jumps have no
  *   turn and no `changeState`, so this is also what covers them.
  * - **Arrival**: start muted decorative loops (`muted` + `loop`) on pages that
- *   came on screen, unless the reader prefers reduced motion. Nothing with
- *   sound ever starts on its own (WCAG 1.4.2, browser autoplay policy).
+ *   came on screen, unless the reader prefers reduced motion. This
+ *   module never starts sound, only resumes what a turn paused (WCAG 1.4.2).
+ * - **Stray loops**: a decorative loop (no `controls`) that something else
+ *   started is paused again on a hidden page or under reduced motion.
  */
 import type { PageFlip } from '@gullabs/flipbook-core';
 
 export interface MediaPolicyOptions {
-  /** Start `muted loop` media when its page arrives. Default `true`. */
+  /**
+   * Start `muted loop` media when its page arrives, and stop decorative loops
+   * that start elsewhere. `false` leaves starting loops to you. Default `true`.
+   */
   autoplayMutedLoops?: boolean;
 }
 
@@ -37,8 +42,15 @@ const EMBED_PAUSE: ReadonlyArray<[RegExp, string]> = [
   [/^https:\/\/player\.vimeo\.com$/, JSON.stringify({ method: 'pause' })],
 ];
 
+/** `root` itself included: a page may BE the `<video>` or the `<iframe>`. */
+function within<T extends Element>(root: ParentNode, selector: string): T[] {
+  const found = Array.from(root.querySelectorAll<T>(selector));
+  if (root instanceof Element && root.matches(selector)) found.unshift(root as T);
+  return found;
+}
+
 function mediaIn(root: ParentNode): HTMLMediaElement[] {
-  return Array.from(root.querySelectorAll<HTMLMediaElement>('video, audio'));
+  return within<HTMLMediaElement>(root, 'video, audio');
 }
 
 function isAudible(media: HTMLMediaElement): boolean {
@@ -53,7 +65,7 @@ function isAudible(media: HTMLMediaElement): boolean {
  * target origin is always the frame's exact origin, never `'*'`.
  */
 export function pauseEmbeds(root: ParentNode): void {
-  for (const frame of Array.from(root.querySelectorAll<HTMLIFrameElement>('iframe[src]'))) {
+  for (const frame of within<HTMLIFrameElement>(root, 'iframe[src]')) {
     let origin: string;
     try {
       origin = new URL(frame.src).origin;
@@ -77,6 +89,10 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
 
   const leaves = (indices: readonly number[]): HTMLElement[] =>
     indices.map((i) => book.getPageElement(i)).filter((el): el is HTMLElement => el !== null);
+
+  // A decorative loop: no sound, and no controls for the reader to start it.
+  const isDecorativeLoop = (media: HTMLMediaElement): boolean =>
+    media.muted && media.loop && !media.controls;
 
   const startLoops = (pages: readonly number[]): void => {
     if (!autoplayMutedLoops || reducedMotion?.matches === true) return;
@@ -134,6 +150,32 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
     startLoops(arrived);
   };
 
+  // Not calling `play()` is not enough to keep a loop still: a platform can
+  // start it. Linux WebKit (Playwright 1.66) starts a `<video>` whose
+  // `srcObject` is a MediaStream once it has a frame, with no `autoplay`
+  // attribute and no script call; an author's `autoplay` does the same. So a
+  // decorative loop that starts, whoever started it, is paused again unless
+  // its page is current and motion is welcome. During a turn that means the
+  // outgoing page: its loop keeps running. The incoming page may already show
+  // under the fold, but its loop waits until the turn completes.
+  //
+  // Media with sound or controls is left alone. The reader or a host button
+  // may have started it, and a `play` event does not say who did.
+  const stopStrayLoop = (media: HTMLMediaElement): void => {
+    // `autoplayMutedLoops: false` leaves starting loops to the host.
+    if (!autoplayMutedLoops || media.paused || !isDecorativeLoop(media)) return;
+    const onScreen = leaves(shown).some((leaf) => leaf.contains(media));
+    if (!onScreen || reducedMotion?.matches === true) media.pause();
+  };
+  const onPlay = (event: Event): void => {
+    if (event.target instanceof HTMLMediaElement) stopStrayLoop(event.target);
+  };
+  const block = book.getBlockElement();
+  // `play` does not bubble; capture sees it on every leaf in the block.
+  block.addEventListener('play', onPlay, true);
+  // Loops that started before this policy was attached.
+  mediaIn(block).forEach(stopStrayLoop);
+
   book.on('changeState', onChangeState);
   book.on('flip', reconcile);
   book.on('changeOrientation', reconcile);
@@ -141,6 +183,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   startLoops(shown);
 
   return () => {
+    block.removeEventListener('play', onPlay, true);
     book.off('changeState', onChangeState);
     book.off('flip', reconcile);
     book.off('changeOrientation', reconcile);

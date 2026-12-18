@@ -457,7 +457,7 @@ export class UI {
       return;
     }
 
-    if (anchor !== null && anchor.parentNode === parent) {
+    if (anchor?.parentNode === parent) {
       parent.insertBefore(item, anchor);
       return;
     }
