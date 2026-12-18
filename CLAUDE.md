@@ -19,7 +19,7 @@ Upstream import points are tagged: `upstream-page-flip-2.0.7`, `upstream-react-p
 ## Commands
 
 ```bash
-pnpm install            # pnpm 12.29.0; develop on Node 26 (.nvmrc). Published packages: engines >=22.18.0
+pnpm install            # pnpm 10.34.5, Node >=22.18.0 (.nvmrc pins 24)
 pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
@@ -58,10 +58,8 @@ pnpm test:e2e
 ```
 
 Golden screenshot baselines are per-platform and both sets are committed;
-CI compares against the `-linux` ones. Regenerate those in the official
-Playwright Docker image for the pinned version with
-`pnpm test:e2e:golden:update:linux` (see `e2e/README.md`) — a reproducible
-stand-in for CI's `ubuntu-latest` runner, not the same environment.
+CI compares against the `-linux` ones. Regenerate those in CI's own container
+with `pnpm test:e2e:golden:update:linux` (see `e2e/README.md`).
 
 ## Architecture
 
@@ -201,47 +199,19 @@ tears the book down mid-animation.
   for the policy: dead code always goes, working code never goes to buy bytes,
   and a correctness fix may spend the headroom **and say so**.
 - **TypeScript is pinned below latest.** 6.0.3, not 7.0.2, because
-  typescript-eslint (8.76.0, rechecked 2026-12-17) declares
-  `typescript: <6.1.0` and TS 7 would install cleanly and then silently
-  disable every type-aware rule. Released when a stable typescript-eslint
-  declares TypeScript 7 in its peer range. tsup 9 no longer injects
-  `baseUrl` into its declaration build, so the `ignoreDeprecations`
-  workaround has been removed from `tsconfig.base.json`. Also held on
-  2026-12-17: `next` at 16.5.2 in `examples/nextjs`, because 16.5.3 was under
-  the 24-hour `minimumReleaseAge`; take it at the next refresh.
-- **ESLint 10 runs plugins that declare ESLint ≤9.** `eslint-plugin-react`
-  7.37.5 and `eslint-plugin-jsx-a11y` 6.10.2 are the latest releases, and
-  neither lists ESLint 10 in its peer range, so `pnpm peers check` reports
-  them. Both are verified to report under ESLint 10, with one exception that
-  is worked around: react's `version: 'detect'` called an API ESLint 10
-  removed and crashed the run on any JSX `&&`, so `eslint.config.mjs` passes
-  the installed React version instead. Lift this when both plugins declare
-  ESLint 10.
-- **Provenance needs npm trusted publishing, which is not confirmed set up.**
-  pnpm 12 publishes natively and ignores `NPM_CONFIG_PROVENANCE`, so an
-  attestation now comes only from the OIDC trusted-publisher exchange, matching
-  `gul-labs/any-llm`. Each package needs a trusted publisher on npmjs.com
-  (`gul-labs/flipbook`, `release.yml`) — an owner action. The workflow has no
-  npm token (a token's only effect would be an unattested publish when the
-  exchange fails), so until then the Release job cannot publish at all. Its
-  `scripts/check-published-provenance.mjs` step also fails the job while any
-  published workspace version lacks provenance, on every run, until a new
-  version supersedes it. The job runs only when `workflow_run.head_sha` equals
-  `github.sha`, so provenance names the commit that was built. The publish
-  path was rehearsed against a fake registry; see `RELEASING.md`.
-- **pnpm is 12, and `minimumReleaseAge: 1440` is explicit.** Nothing published
-  less than 24 hours ago may enter the lockfile, direct or transitive. Setting
-  the value explicitly makes it strict (resolution fails rather than falling
-  back to a too-new version), and frozen installs re-check every lockfile entry
-  against it. `.github/dependabot.yml` sets `cooldown.default-days: 2` so
-  version updates never propose such a release; security updates ignore the
-  cooldown, so one for a fix under a day old fails CI's install until it ages
-  (or the version goes in `minimumReleaseAgeExclude`). Do not lower the setting.
-  pnpm 12 also writes a two-document `pnpm-lock.yaml` (the first document locks
-  pnpm itself); `scripts/audit.mjs` classifies the documents by content, audits
-  both (as `pnpm audit` does), and fails closed if the shape is ambiguous. pnpm 12 rejects unknown keys in
-  `pnpm-workspace.yaml`, the only place pnpm settings live (`allowBuilds`, not
-  `onlyBuiltDependencies`; no `pnpm` field in `package.json`; no `.npmrc`).
+  typescript-eslint 8.72 declares `typescript: <6.1.0` and TS 7 would install
+  cleanly and then silently disable every type-aware rule. tsup 9 no longer
+  injects `baseUrl` into its declaration build, so the `ignoreDeprecations`
+  workaround has been removed from `tsconfig.base.json`.
+- **The release path needs an `NPM_TOKEN` secret.** Publishing uses the token +
+  provenance path, matching `gul-labs/any-llm`. Moving to npm trusted publishing
+  is worthwhile but needs per-package setup on npmjs.com first — see
+  `RELEASING.md`.
+- **pnpm is 10.34.5, not 11.** pnpm 11 enables `minimumReleaseAge` by default,
+  which rejects lockfile entries for anything published in the last day — so CI
+  would fail `--frozen-lockfile` on someone else's release schedule. Note this
+  diverges from any-llm (pnpm 9 / Node 20); the fix there is to bring that repo
+  up, since Node 20 went end-of-life in April 2026.
 
 ## Deferred design work
 
@@ -252,6 +222,6 @@ a headless state controller is the right one, which is not the obvious answer.
 
 ## Releasing and licensing
 
-Publishing runs from `.github/workflows/release.yml` (Changesets + npm trusted publishing for provenance, checked after publish) on pushes to `main`, never from a laptop. Both packages move together (`fixed` in `.changeset/config.json`). The first 3.0.0 publish comes from the already-committed versions with no pending changeset; later releases go through `pnpm exec changeset`.
+Publishing runs from `.github/workflows/release.yml` (Changesets + npm provenance) on pushes to `main`, never from a laptop. Both packages move together (`fixed` in `.changeset/config.json`). The first 3.0.0 publish comes from the already-committed versions with no pending changeset; later releases go through `pnpm exec changeset`.
 
 `LICENSE`/`NOTICE` must keep the upstream Nodlik MIT notices verbatim alongside GulLabs' own, and the README must keep the "forked from" attribution. Every engine fix should reference its upstream issue in `CHANGELOG.md`, and any change to the drop-in `HTMLFlipBook` prop surface must be documented in `MIGRATION.md`.

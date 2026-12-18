@@ -13,7 +13,7 @@ import { createRequire } from 'node:module';
 // removed, so any rule that asks for the React version (react/jsx-no-leaked-render
 // on a JSX `&&`) CRASHES the lint run instead of reporting. Passing the
 // installed version skips detection and stays in step with the lockfile.
-// Revisit when a stable eslint-plugin-react declares ESLint 10.
+// Revisit when a stable eslint-plugin-react declares ESLint 10 (docs/DEPENDENCIES.md).
 const reactVersion = createRequire(import.meta.url)('react/package.json').version;
 
 /** Typed package + example sources — type-aware rules run here. */
