@@ -36,14 +36,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
-# Check mode answers "do the COMMITTED baselines match?", so the staged copy
-# must hold exactly those: refuse to run over modified or untracked ones.
-if [ "$MODE" = check ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain -- e2e/golden-flip.spec.ts-snapshots)" ]; then
-  echo "e2e/golden-flip.spec.ts-snapshots has uncommitted changes; commit or" >&2
-  echo "stash them first, or the check would compare against those instead." >&2
-  exit 1
-fi
-
 if ! docker info >/dev/null 2>&1; then
   echo "Docker is not running. Start Docker Desktop and retry." >&2
   exit 1
@@ -59,6 +51,14 @@ tar --exclude=node_modules \
     --exclude=playwright-report \
     --exclude=coverage \
     -cf - -C "$REPO_ROOT" . | (cd "$STAGE" && tar xf -)
+
+# Check mode answers "do the COMMITTED baselines match?": replace the staged
+# snapshot folder with exactly what HEAD has, so modified, untracked or ignored
+# local PNGs never take part.
+if [ "$MODE" = check ]; then
+  rm -rf "$STAGE/e2e/golden-flip.spec.ts-snapshots"
+  git -C "$REPO_ROOT" archive HEAD -- e2e/golden-flip.spec.ts-snapshots | tar xf - -C "$STAGE"
+fi
 
 echo "Running golden suite in ${IMAGE}…"
 # The Playwright webServer command shells out to `pnpm`, which is not in the

@@ -24,29 +24,32 @@ import { ESLint } from 'eslint';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const hostPath = join(root, 'packages/react/src/HTMLFlipBook.tsx');
 
-// Each `// @expect <rule>` marks the line that rule must be reported on.
-// `// @clean <rule>` marks a line it must NOT be reported on: a control, so a
-// rule that fires on everything (or on the wrong construct) cannot pass.
-const source = `import { useEffect, useState } from 'react';
-
-export function Canary(props: { count: number; on: boolean }) {
-  if (props.on) {
-    useState(0); // @expect react-hooks/rules-of-hooks
-  }
-  const [value] = useState(0);
-  useEffect(() => {
-    console.warn(value);
-  }, []); // @expect react-hooks/exhaustive-deps
-  void Promise.resolve(); // @clean @typescript-eslint/no-floating-promises
-  Promise.resolve(1); // @expect @typescript-eslint/no-floating-promises
-  return (
-    <div>
-      {props.count && <span />} {/* @expect react/jsx-no-leaked-render */}
-      <img src="canary.png" /> {/* @expect jsx-a11y/alt-text */}
-    </div>
-  );
-}
-`;
+// The source is built from rows, so each check's line number comes from its
+// position here, not from parsing comments. `expect` names the rule that must
+// report that line; `clean` names a rule that must NOT (a control, so a rule
+// that fires on everything, or on the wrong construct, cannot pass).
+const rows = [
+  { code: "import { useEffect, useState } from 'react';" },
+  { code: '' },
+  { code: 'export function Canary(props: { count: number; on: boolean }) {' },
+  { code: '  if (props.on) {' },
+  { code: '    useState(0);', expect: 'react-hooks/rules-of-hooks' },
+  { code: '  }' },
+  { code: '  const [value] = useState(0);' },
+  { code: '  useEffect(() => {' },
+  { code: '    console.warn(value);' },
+  { code: '  }, []);', expect: 'react-hooks/exhaustive-deps' },
+  { code: '  void Promise.resolve();', clean: '@typescript-eslint/no-floating-promises' },
+  { code: '  Promise.resolve(1);', expect: '@typescript-eslint/no-floating-promises' },
+  { code: '  return (' },
+  { code: '    <div>' },
+  { code: '      {props.count && <span />}', expect: 'react/jsx-no-leaked-render' },
+  { code: '      <img src="canary.png" />', expect: 'jsx-a11y/alt-text' },
+  { code: '    </div>' },
+  { code: '  );' },
+  { code: '}' },
+];
+const source = `${rows.map((r) => r.code).join('\n')}\n`;
 
 const PLUGIN = {
   'react/jsx-no-leaked-render': 'eslint-plugin-react',
@@ -56,22 +59,13 @@ const PLUGIN = {
   '@typescript-eslint/no-floating-promises': 'typescript-eslint (type-aware)',
 };
 
-function markers(kind) {
-  const out = [];
-  source.split('\n').forEach((text, i) => {
-    for (const m of text.matchAll(new RegExp(`@${kind} (\\S+?)(?=\\s|\\*/|$)`, 'g'))) {
-      out.push({ rule: m[1], line: i + 1 });
-    }
-  });
-  return out;
-}
-
-const expected = markers('expect');
-const clean = markers('clean');
+const expected = rows.flatMap((r, i) => (r.expect ? [{ rule: r.expect, line: i + 1 }] : []));
+const clean = rows.flatMap((r, i) => (r.clean ? [{ rule: r.clean, line: i + 1 }] : []));
 const covered = new Set(expected.map((e) => e.rule));
 for (const rule of Object.keys(PLUGIN)) {
-  if (!covered.has(rule)) throw new Error(`canary source has no @expect for ${rule}`);
+  if (!covered.has(rule)) throw new Error(`canary has no expected violation for ${rule}`);
 }
+if (clean.length === 0) throw new Error('canary has no clean control');
 if (!existsSync(hostPath)) {
   throw new Error(`${relative(root, hostPath)} is gone; point the canary at another file there.`);
 }
