@@ -78,6 +78,15 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   const leaves = (indices: readonly number[]): HTMLElement[] =>
     indices.map((i) => book.getPageElement(i)).filter((el): el is HTMLElement => el !== null);
 
+  // Plays this policy asked for. Their `play` event is let through by `onPlay`.
+  const requested = new Set<HTMLMediaElement>();
+  const requestPlay = (media: HTMLMediaElement): void => {
+    requested.add(media);
+    media.play().catch(() => {
+      requested.delete(media);
+    });
+  };
+
   const startLoops = (pages: readonly number[]): void => {
     if (!autoplayMutedLoops || reducedMotion?.matches === true) return;
     for (const leaf of leaves(pages)) {
@@ -85,7 +94,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
         if (media.muted && media.loop && media.paused) {
           // Rejected when the platform refuses (Low Power Mode, a WebView that
           // requires a gesture). The poster stays up; nothing to recover.
-          media.play().catch(() => {});
+          requestPlay(media);
         }
       }
     }
@@ -114,7 +123,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
       for (const media of pausedByTurn) {
         // Resuming media the reader already started is allowed once the page
         // has had a user gesture; if the platform refuses, it stays paused.
-        if (media.isConnected) media.play().catch(() => {});
+        if (media.isConnected) requestPlay(media);
       }
     }
     pausedByTurn.clear();
@@ -134,6 +143,38 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
     startLoops(arrived);
   };
 
+  // Not calling `play()` is not enough to keep the promises above: a platform
+  // can start media itself. Linux WebKit (Playwright 1.66) starts a `<video>`
+  // whose `srcObject` is a MediaStream once it has a frame, with no `autoplay`
+  // attribute and no script call; an author's `autoplay` does the same. So
+  // every `play` on the book is checked. It stands if this policy asked for it.
+  // Otherwise it is undone when it breaks a rule: sound, a hidden page, or a
+  // loop the reader's reduced-motion setting (or `autoplayMutedLoops: false`)
+  // rules out. Two kinds of media are told apart:
+  // - A decorative loop (`muted loop`, no `controls`) gives the reader no way
+  //   to start it, so only this policy starts it, gesture or not. User
+  //   activation cannot settle it: a click on "next" (or a test driver's
+  //   evaluate) is activation too, and WebKit starts the stream inside it.
+  // - Anything else may have been started by the reader (native controls, a
+  //   host button calling `play()`), so a play during user activation stands.
+  // Typed as optional on purpose: lib.dom declares it always present, but
+  // Safari before 16.4 and older WebViews do not have it.
+  const activation = (navigator as { userActivation?: UserActivation }).userActivation;
+  const onPlay = (event: Event): void => {
+    const media = event.target;
+    if (!(media instanceof HTMLMediaElement)) return;
+    if (requested.delete(media)) return;
+    const decorative = media.muted && media.loop && !media.controls;
+    // No UserActivation API (older engines): do not fight what may be the reader.
+    if (!decorative && (activation === undefined || activation.isActive)) return;
+    const onScreen = leaves(shown).some((leaf) => leaf.contains(media));
+    const motionRuledOut = !autoplayMutedLoops || reducedMotion?.matches === true;
+    if (isAudible(media) || !onScreen || motionRuledOut) media.pause();
+  };
+  const block = book.getBlockElement();
+  // `play` does not bubble; capture sees it on every leaf in the block.
+  block.addEventListener('play', onPlay, true);
+
   book.on('changeState', onChangeState);
   book.on('flip', reconcile);
   book.on('changeOrientation', reconcile);
@@ -141,6 +182,8 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   startLoops(shown);
 
   return () => {
+    block.removeEventListener('play', onPlay, true);
+    requested.clear();
     book.off('changeState', onChangeState);
     book.off('flip', reconcile);
     book.off('changeOrientation', reconcile);

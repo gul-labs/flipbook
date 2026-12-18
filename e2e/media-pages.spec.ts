@@ -154,12 +154,49 @@ test('a muted loop starts on arrival, runs through the turn, and stops when its 
   });
 });
 
+/** Start the loop the way a platform does: not through the policy. */
+async function startLoopUnasked(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const { loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    // Rejects with AbortError when the policy pauses it again.
+    await loop.play().catch(() => {});
+  });
+}
+
+const loopPaused = (page: Page): Promise<boolean> =>
+  page.evaluate(() => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.paused);
+
 test('reduced motion: the loop does not start on its own', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await open(page);
   await goTo(page, 1);
+  // Linux WebKit starts a MediaStream video by itself the moment it has a
+  // frame (`canplay`), so the check only means something after that.
+  await page.waitForFunction(
+    () => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.readyState >= 3,
+  );
   await page.waitForTimeout(300);
+  expect(await loopPaused(page)).toBe(true);
+
+  // Same start, forced, so every browser exercises it and not only the one
+  // that does it by itself.
+  await startLoopUnasked(page);
+  await expect.poll(() => loopPaused(page)).toBe(true);
+});
+
+test('a loop started by anything but the policy is stopped while its page is hidden', async ({
+  page,
+}) => {
+  await open(page);
   expect(
-    await page.evaluate(() => (window as unknown as { mediaDemo: Demo }).mediaDemo.loop.paused),
-  ).toBe(true);
+    await page.evaluate(() =>
+      (window as unknown as { mediaDemo: Demo }).mediaDemo.book.getCurrentPageIndex(),
+    ),
+  ).toBe(0);
+  await startLoopUnasked(page);
+  await expect.poll(() => loopPaused(page)).toBe(true);
+
+  // On arrival the policy starts it itself, and that start stands.
+  await goTo(page, 1);
+  await expect.poll(() => loopPaused(page)).toBe(false);
 });

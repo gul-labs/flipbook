@@ -57,7 +57,7 @@ the copy already present; the copy then shows the frame from the hover.
 ## The recipe
 
 [`examples/media-pages/media.ts`](../examples/media-pages/media.ts) is the
-whole policy (about 150 lines, no dependencies). Copy it.
+whole policy (about 200 lines, no dependencies). Copy it.
 
 ```ts
 import { attachMediaPolicy } from './media';
@@ -76,6 +76,15 @@ It implements:
   page stops decoding), including YouTube / Vimeo embeds via `postMessage`.
 - **Arrival:** start `muted loop` media on pages that came on screen, unless the
   reader prefers reduced motion. Nothing with sound starts on its own.
+- **Unasked starts:** undo a `play` the policy did not request when it breaks
+  those rules. Not calling `play()` is not enough: Linux WebKit starts a
+  `<video>` fed by a `MediaStream` (`srcObject`) by itself, without `autoplay`.
+  A decorative loop (`muted loop`, no `controls`) is only ever started by the
+  policy; calling `play()` on one yourself is undone under reduced motion or on
+  a hidden page. Media with sound or controls may have been started by the
+  reader, so a play during a user gesture stands. That is also the limit: a
+  stream with sound that the platform starts during an unrelated click is not
+  stopped.
 
 React: attach it in `onReady` and detach on unmount
 ([`MediaBook.tsx`](../examples/vite-react/src/MediaBook.tsx)):
