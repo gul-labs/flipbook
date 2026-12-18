@@ -66,6 +66,11 @@ for (const rule of Object.keys(PLUGIN)) {
   if (!covered.has(rule)) throw new Error(`canary has no expected violation for ${rule}`);
 }
 if (clean.length === 0) throw new Error('canary has no clean control');
+// A control is only meaningful for a rule that is also shown to fire: a
+// misspelt rule id would never be reported, so its control would always pass.
+for (const { rule } of clean) {
+  if (!covered.has(rule)) throw new Error(`clean control names ${rule}, which nothing expects`);
+}
 if (!existsSync(hostPath)) {
   throw new Error(`${relative(root, hostPath)} is gone; point the canary at another file there.`);
 }
