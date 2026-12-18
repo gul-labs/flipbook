@@ -63,6 +63,8 @@ jsx-a11y rule set is removed, when type information is switched off, and when
 
 That last case is the one known incompatibility, and it is worked around rather
 than tolerated. `'detect'` calls `context.getFilename()`, which ESLint 10
-removed, and it crashes the whole lint run on any JSX `&&`. `eslint.config.mjs`
+removed, and it crashes the whole lint run on a rule that asks for the React
+version, such as `react/jsx-no-leaked-render` on a JSX `count && …` (a
+`!!count && …` never reaches the lookup). `eslint.config.mjs`
 therefore passes the installed React version. Remove the workaround and this
 section when both plugins declare ESLint 10.

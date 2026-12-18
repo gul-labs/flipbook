@@ -36,6 +36,14 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 
+# Check mode answers "do the COMMITTED baselines match?", so the staged copy
+# must hold exactly those: refuse to run over modified or untracked ones.
+if [ "$MODE" = check ] && [ -n "$(git -C "$REPO_ROOT" status --porcelain -- e2e/golden-flip.spec.ts-snapshots)" ]; then
+  echo "e2e/golden-flip.spec.ts-snapshots has uncommitted changes; commit or" >&2
+  echo "stash them first, or the check would compare against those instead." >&2
+  exit 1
+fi
+
 if ! docker info >/dev/null 2>&1; then
   echo "Docker is not running. Start Docker Desktop and retry." >&2
   exit 1
@@ -59,7 +67,8 @@ echo "Running golden suite in ${IMAGE}…"
 # Playwright repo's NODE_VERSION). Install the pinned pnpm with the
 # image's own npm instead, so `pnpm` is on PATH for the webServer too.
 UPDATE_FLAG=--update-snapshots
-[ "$MODE" = check ] && UPDATE_FLAG=
+# `none`: a missing baseline fails the check instead of being written.
+[ "$MODE" = check ] && UPDATE_FLAG=--update-snapshots=none
 docker run --rm -v "$STAGE":/work -w /work -e CI=1 -e PNPM_VERSION="$PNPM_VERSION" \
   -e UPDATE_FLAG="$UPDATE_FLAG" "$IMAGE" bash -lc '
   set -euo pipefail
