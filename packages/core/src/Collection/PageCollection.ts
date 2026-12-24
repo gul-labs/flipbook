@@ -157,14 +157,16 @@ export class PageCollection {
     // describing a book that no longer exists. The tables are pure derived
     // state and nothing reads them across a destroy, so clearing them is free.
     //
-    // `currentPageIndex` / `currentSpreadIndex` are deliberately left alone:
-    // `PageFlip.clear()` and `updateFromHtml` both document reading the index
-    // back off the emptied collection (PF3 / L2). Resetting them here was tried
-    // and broke no test, so that dependency is no longer pinned by anything —
-    // which makes it a `PageFlip` decision to take deliberately, not one to
-    // change in passing from here.
+    // `currentSpreadIndex` goes with them, because it is an index INTO them.
+    // Left standing, `canTurn('prev')` was true for a cleared book, so its Prev
+    // button stayed enabled and `turnToPrevPage()` threw.
+    //
+    // `currentPageIndex` is deliberately left alone: `PageFlip.clear()` and
+    // `updateFromHtml` both document reading the index back off the emptied
+    // collection (PF3 / L2), which makes it a `PageFlip` decision.
     this.landscapeSpread = [];
     this.portraitSpread = [];
+    this.currentSpreadIndex = 0;
   }
 
   /**

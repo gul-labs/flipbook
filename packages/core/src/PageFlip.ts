@@ -348,13 +348,26 @@ export class PageFlip extends EventObject {
    * not cause it, and is now free for a real repaint signal if one is ever
    * wanted.
    */
-  private dispatchPagesChanged(page: number, pageCount: number, orientation: Orientation): void {
-    this.dispatch('pagesChanged', {
+  private dispatchPagesChanged(): void {
+    this.dispatch('pagesChanged', this.snapshot());
+  }
+
+  /**
+   * The book as it is NOW, for an event payload.
+   *
+   * Always read live. The swap that is about to announce may have been
+   * overtaken by a `flip` or `read` listener that loaded other pages, and
+   * values it captured earlier would then describe a book that is gone.
+   */
+  private snapshot(page = this.resolvedPageIndex(this.pages)): BookSnapshot {
+    return {
       page,
-      pageCount,
-      orientation,
+      pageCount: this.getPageCount(),
+      // Optional, not `renderOrThrow`: this is an EMIT path, and a dispatch
+      // that can throw is a hazard class this engine does not otherwise have.
+      orientation: this.render?.getOrientation() ?? 'landscape',
       visiblePages: this.getVisiblePages(),
-    });
+    };
   }
 
   /**
@@ -443,17 +456,7 @@ export class PageFlip extends EventObject {
 
     const render = this.renderOrThrow;
 
-    // L5: collection-replacing paths claim a generation so a stale async
-    // attach cannot destroy the collection just installed.
-    this.nextGeneration();
-
-    // An in-flight turn belongs to the OLD collection. `finishAnimation()`
-    // would COMMIT it — running `onAnimateEnd` against pages that are about to
-    // be destroyed — so it is abandoned instead, along with the fold state and
-    // the renderer's transient page references.
-    render.cancelAnimation();
-    this.flipController?.abandon();
-    this.resetUserGesture();
+    if (!this.claimSwap()) return;
 
     // What the consumer last observed, read BEFORE the outgoing collection is
     // torn down. `resolvedPageIndex` because an emptied collection keeps its
@@ -494,19 +497,10 @@ export class PageFlip extends EventObject {
     // seam nothing in-tree calls today — but an invariant held by two of three
     // paths is not an invariant.
     if (!this.readyAnnounced && pageCount > 0) {
-      this.announceLoad(this.loadGeneration, {
-        page: this.resolvedPageIndex(this.pages),
-        pageCount,
-        orientation: render.getOrientation(),
-        visiblePages: this.getVisiblePages(),
-      });
+      this.announceLoad(this.loadGeneration, this.snapshot());
     }
 
-    this.dispatchPagesChanged(
-      this.resolvedPageIndex(this.pages),
-      pageCount,
-      render.getOrientation(),
-    );
+    this.dispatchPagesChanged();
   }
 
   /**
@@ -644,12 +638,7 @@ export class PageFlip extends EventObject {
     // orientation (the host is often measured only after the load), which
     // re-resolves the spread. What the book actually shows is the only version
     // a consumer can trust.
-    const snapshot: BookSnapshot = {
-      page: this.resolvedPageIndex(this.pages),
-      pageCount: pages.getPageCount(),
-      orientation: render.getOrientation(),
-      visiblePages: this.getVisiblePages(),
-    };
+    const snapshot = this.snapshot();
 
     // MAJOR 3. The generation guard the deleted `dispatchCollectionChange`
     // carried has to survive its deletion.
@@ -716,6 +705,25 @@ export class PageFlip extends EventObject {
   }
 
   /**
+   * Open a collection swap: claim a generation (L5) and drop the outgoing turn
+   * and gesture. Returns whether the caller may go on and swap.
+   *
+   * The turn belongs to the OLD collection. `finishAnimation()` would COMMIT it
+   * against pages about to be destroyed, so it is abandoned instead.
+   *
+   * Abandoning announces `read`, and that listener is consumer code running
+   * before the swap. It may destroy the engine or load other pages, and then
+   * this swap is stale: `false`. It may also ask for a turn, which would be
+   * aimed at pages about to go, so the turn barrier refuses it.
+   */
+  private claimSwap(): boolean {
+    const generation = this.nextGeneration();
+    this.resetUserGesture();
+    this.behindBarrier(() => this.abandonInFlightTurn());
+    return !this.destroyed && this.loadGeneration === generation;
+  }
+
+  /**
    * Load pages from HTML elements on the HTML mode
    *
    * @param {(NodeListOf<HTMLElement>|HTMLElement[])} items - List of pages as HTML Element
@@ -732,7 +740,9 @@ export class PageFlip extends EventObject {
     // `replacePages` do.
     if (this.destroyed) return;
 
-    this.nextGeneration();
+    // Before `new UI(...)`, for the same reason: a load that a `read` listener
+    // has superseded must not have moved the caller's nodes.
+    if (!this.claimSwap()) return;
 
     const ui = new UI(this.block, this, this.setting, items);
     const render = new Render(this, this.setting, ui.getDistElement());
@@ -754,8 +764,6 @@ export class PageFlip extends EventObject {
     if (this.destroyed) return;
 
     const ui = this.uiOrThrow;
-
-    this.nextGeneration();
     const render = this.renderOrThrow;
     const previous = this.pagesOrThrow;
     // PF3: `resolvedPageIndex`, not `getCurrentPageIndex()`.
@@ -767,16 +775,11 @@ export class PageFlip extends EventObject {
     // exactly that and every other index-reporting path here already uses it.
     const current = this.resolvedPageIndex(previous);
 
-    // P2 / I9: an in-flight turn belongs to the OLD collection, and
-    // `finishAnimation()` would COMMIT it — running `onAnimateEnd` against
-    // pages about to be destroyed. `replacePages` has cancelled it since G10;
-    // this path did not, so a drag interrupted by an update left the state at
+    // P2 / I9: without this, a drag interrupted by an update left the state at
     // `USER_FOLD` with a calc still holding `flippingPage` / `bottomPage` from
     // the destroyed collection, and the next pointer move went on folding pages
     // that were no longer in the book.
-    render.cancelAnimation();
-    this.flipController?.abandon();
-    this.resetUserGesture();
+    if (!this.claimSwap()) return;
 
     // CAPTURED BEFORE `destroy()`, which empties the collection in place — the
     // same property C2 turned on. Asking afterwards returns 0 for EVERY
@@ -860,21 +863,10 @@ export class PageFlip extends EventObject {
       // SUPERSEDES the outer `loaded` — leaving a book that has pages and was
       // never announced at all. `pendingLoad` covers both, because both are
       // "a load reached the announcement point and did not get to finish".
-      if (this.pendingLoad) {
-        this.announceLoad(this.loadGeneration, {
-          page: this.resolvedPageIndex(pages),
-          pageCount,
-          orientation: render.getOrientation(),
-          visiblePages: this.getVisiblePages(),
-        });
-      }
+      if (this.pendingLoad) this.announceLoad(this.loadGeneration, this.snapshot());
     }
 
-    this.dispatchPagesChanged(
-      this.resolvedPageIndex(this.pages),
-      pageCount,
-      render.getOrientation(),
-    );
+    this.dispatchPagesChanged();
   }
 
   /**
@@ -1077,7 +1069,7 @@ export class PageFlip extends EventObject {
     // needs no special case: `pagesChanged`, because the collection did. Not
     // `flip` (no turn
     // happened) and not a load event (the book is not becoming ready).
-    this.dispatchPagesChanged(0, 0, render.getOrientation());
+    this.dispatchPagesChanged();
   }
 
   /**
@@ -1094,6 +1086,50 @@ export class PageFlip extends EventObject {
 
   /** Whether anything was refused by the current barrier — see B5. */
   private barrierRefused = false;
+
+  /** Whether the barrier refuses the turn being requested; remembers that it did. */
+  private refusedByBarrier(): boolean {
+    if (this.turnBarrier) this.barrierRefused = true;
+    return this.turnBarrier;
+  }
+
+  /**
+   * Run `action` with every turn request refused, then report the refusals.
+   *
+   * Refusals inside the barrier do not emit (a `turnRejected` listener that
+   * requests a turn would otherwise recurse: refusal → event → request →
+   * refusal). The synchronous `false`/no-op is the nested caller's answer,
+   * and AT MOST ONE `turnRejected { reason: 'superseded' }` is emitted per
+   * barrier — while it is still up, so even its own listeners cannot restart
+   * the loop. A barrier opened inside another belongs to the outer one.
+   */
+  private behindBarrier(action: () => void): void {
+    if (this.turnBarrier) {
+      action();
+      return;
+    }
+
+    this.turnBarrier = true;
+    try {
+      action();
+    } finally {
+      // Nested, because a listener's error is thrown out of `dispatch`: left
+      // up, the barrier would refuse every later turn for good.
+      try {
+        if (this.barrierRefused && !this.destroyed) {
+          this.dispatch('turnRejected', {
+            reason: 'superseded',
+            direction: null,
+            targetPage: null,
+            landedOn: this.pages === null ? null : this.resolvedPageIndex(this.pages),
+          });
+        }
+      } finally {
+        this.turnBarrier = false;
+        this.barrierRefused = false;
+      }
+    }
+  }
 
   /**
    * The settle-then-commit core of the instant triad (B5).
@@ -1112,18 +1148,13 @@ export class PageFlip extends EventObject {
    * effect and without error — that teardown was the caller's own listener
    * acting on newer information.
    *
-   * Refusals inside the barrier do not emit (a `turnRejected` listener that
-   * requests a turn would otherwise recurse: refusal → event → request →
-   * refusal). The synchronous `false`/no-op is the nested caller's answer,
-   * and AT MOST ONE `turnRejected { reason: 'superseded' }` is emitted per
-   * jump — while the barrier is still up, so even its own listeners cannot
-   * restart the loop.
+   * Returns what `commit` returned, or `undefined` for a jump that stopped.
    */
-  private runInstantTurn(commit: () => void): void {
+  private runInstantTurn(commit: () => boolean | undefined): boolean | undefined {
     const before = this.pages;
+    let result: boolean | undefined;
 
-    this.turnBarrier = true;
-    try {
+    this.behindBarrier(() => {
       this.render?.finishAnimation();
 
       // A fold still live after the settle — a drag, a hover peel, or a turn
@@ -1137,22 +1168,9 @@ export class PageFlip extends EventObject {
 
       if (this.destroyed || this.pages === null || this.pages !== before) return;
 
-      commit();
-    } finally {
-      const refused = this.barrierRefused;
-      this.barrierRefused = false;
-
-      if (refused && !this.destroyed) {
-        this.dispatch('turnRejected', {
-          reason: 'superseded',
-          direction: null,
-          targetPage: null,
-          landedOn: this.pages === null ? null : this.resolvedPageIndex(this.pages),
-        });
-      }
-
-      this.turnBarrier = false;
-    }
+      result = commit();
+    });
+    return result;
   }
 
   /**
@@ -1191,15 +1209,11 @@ export class PageFlip extends EventObject {
 
   private instantRelativeTurn(direction: 'next' | 'prev'): boolean {
     // Nested inside an instant jump's window: the jump wins (B5).
-    if (this.turnBarrier) {
-      this.barrierRefused = true;
-      return false;
-    }
+    if (this.refusedByBarrier()) return false;
 
     // The same refusal shape as `flipNext`/`flipPrev` on a dead or unloaded
     // engine — the triads differ only in animation, including here.
-    const pages = this.pages;
-    if (pages === null) {
+    if (this.pages === null) {
       this.dispatch('turnRejected', {
         reason: 'notReady',
         direction,
@@ -1210,24 +1224,26 @@ export class PageFlip extends EventObject {
       return false;
     }
 
-    if (!this.canTurn(direction)) {
+    // Asked INSIDE the settle, and only there: committing the outgoing turn can
+    // move the book onto the boundary, or off it.
+    const turned = this.runInstantTurn(() => {
+      const possible = this.canTurn(direction);
+      if (possible) this[COMMIT_TURN](direction);
+      return possible;
+    });
+
+    // After the barrier is down, so a listener may answer the boundary with a
+    // turn of its own (wrap around to the first page). `undefined` is a book its
+    // own listener destroyed or replaced, which is not at a boundary.
+    if (turned === false) {
       this.dispatch('turnRejected', {
         reason: 'boundary',
         direction,
         targetPage: null,
-        landedOn: this.resolvedPageIndex(pages),
+        landedOn: this.resolvedPageIndex(this.pages),
       });
-      return false;
     }
-
-    this.runInstantTurn(() => {
-      // Re-checked INSIDE the settle: committing the outgoing turn may have
-      // moved the book onto the boundary this call was still short of.
-      if (this.pages !== null && this.canTurn(direction)) {
-        this[COMMIT_TURN](direction);
-      }
-    });
-    return true;
+    return turned === true;
   }
 
   /**
@@ -1248,13 +1264,11 @@ export class PageFlip extends EventObject {
     }
 
     // Nested inside another jump's window: the outer jump wins (B5).
-    if (this.turnBarrier) {
-      this.barrierRefused = true;
-      return;
-    }
+    if (this.refusedByBarrier()) return;
 
     this.runInstantTurn(() => {
       this.pages?.show(page);
+      return true;
     });
   }
 
@@ -1354,10 +1368,7 @@ export class PageFlip extends EventObject {
     // barrier are silent (the boolean is the caller's answer) and the jump
     // emits at most one aggregate `superseded` when it settles, or a
     // `turnRejected` listener that turns could recurse forever.
-    if (this.turnBarrier) {
-      this.barrierRefused = true;
-      return false;
-    }
+    if (this.refusedByBarrier()) return false;
 
     const flip = this.flipController;
 
@@ -1429,11 +1440,14 @@ export class PageFlip extends EventObject {
     // chaining here made "animate to page 7" a silent no-op before load — the
     // §4.6 failure this fork exists to remove.
     //
-    // Returns `false` only when a NEWER turn overtook this one. That is not an
-    // error — the book is moving, just not where this call asked — but it was
-    // previously indistinguishable from success, so a controlled binding could
-    // not tell that its request had been dropped.
-    return this.requireLoaded(this.flipController, 'flip controller').flipToPage(page, corner);
+    // Returns `false` only when another request won: a NEWER turn overtook this
+    // one, or this one was made inside an instant jump's window (B5). That is
+    // not an error — the book is moving, just not where this call asked — but it
+    // was previously indistinguishable from success, so a controlled binding
+    // could not tell that its request had been dropped.
+    const flip = this.requireLoaded(this.flipController, 'flip controller');
+    if (this.refusedByBarrier()) return false;
+    return flip.flipToPage(page, corner);
   }
 
   /**
@@ -1471,16 +1485,7 @@ export class PageFlip extends EventObject {
    * @param {number} newPage - New page Number
    */
   public [EMIT_PAGE_INDEX](newPage: number): void {
-    this.dispatch('flip', {
-      page: newPage,
-      visiblePages: this.getVisiblePages(),
-      pageCount: this.pages === null ? 0 : this.pages.getPageCount(),
-      // Optional, not `renderOrThrow`: this is an EMIT path, and a dispatch
-      // that can throw is a hazard class this engine does not otherwise have.
-      // No caller of `showSpread()` can reach it with a null render today —
-      // traced — but the guard costs nothing and the throw would be new.
-      orientation: this.render?.getOrientation() ?? 'landscape',
-    });
+    this.dispatch('flip', this.snapshot(newPage));
   }
 
   /**
@@ -1624,7 +1629,16 @@ export class PageFlip extends EventObject {
 
   /** The DOM node for a leaf, or `null` if there is no such leaf. */
   public getPageElement(pageIndex: number): HTMLElement | null {
-    if (this.pages === null || pageIndex < 0 || pageIndex >= this.pages.getPageCount()) return null;
+    // `Number.isInteger` too: `NaN` and `0.5` pass both range checks, and
+    // `getPage` throws for them.
+    if (
+      this.pages === null ||
+      !Number.isInteger(pageIndex) ||
+      pageIndex < 0 ||
+      pageIndex >= this.pages.getPageCount()
+    ) {
+      return null;
+    }
 
     const page = this.pages.getPage(pageIndex);
 

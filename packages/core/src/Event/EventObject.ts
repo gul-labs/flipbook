@@ -240,7 +240,13 @@ export abstract class EventObject {
     callback: EventCallback<FlipbookEventMap[K]>,
   ): this;
   public once(eventName: string, callback: EventCallback): this {
+    let fired = false;
     const wrapper: OnceWrapper = (event) => {
+      // Detaching is not enough. `trigger` runs a snapshot of the list, so when
+      // an earlier listener emits the same event again, the nested dispatch
+      // fires this wrapper and the outer one still holds it.
+      if (fired) return;
+      fired = true;
       // BEFORE, deliberately — see the docblock.
       this.removeListener(eventName, wrapper);
       callback(event);

@@ -1210,6 +1210,36 @@ describe('PF3 — a rebuild after clear() opens where clear() said it was', () =
  * throwing listener still propagates (E2) and a second listener on the same
  * event still runs (snapshot iteration).
  */
+describe('a cleared book has nowhere to turn', () => {
+  test('every relative turn is refused at the boundary, in both triads', () => {
+    const { book, destroy } = makeHtmlBook({ pageCount: 6 });
+    book.turnToPage(4);
+    book.clear();
+
+    const reasons: string[] = [];
+    book.on('turnRejected', (e) => reasons.push(e.data.reason));
+
+    // The spread index of the full book used to survive: `canTurn('prev')` was
+    // true, and `turnToPrevPage()` threw `Invalid index 3 (length 0)`.
+    expect([book.canTurn('prev'), book.canTurn('next')]).toEqual([false, false]);
+    expect([book.flipPrev(), book.turnToPrevPage()]).toEqual([false, false]);
+    expect([book.flipNext(), book.turnToNextPage()]).toEqual([false, false]);
+    expect(reasons).toEqual(['boundary', 'boundary', 'boundary', 'boundary']);
+
+    destroy();
+  });
+
+  test('control: a refilled book turns again', () => {
+    const { book, destroy } = makeHtmlBook({ pageCount: 6 });
+    book.turnToPage(4);
+    book.clear();
+    book.updateFromHtml(makePages(6));
+    expect([book.canTurn('prev'), book.turnToNextPage()]).toEqual([false, true]);
+    expect(book.getCurrentPageIndex()).toBe(1);
+    destroy();
+  });
+});
+
 describe('PF4 — pagesChanged delivery and throw propagation', () => {
   const boom = new Error('listener blew up');
 
