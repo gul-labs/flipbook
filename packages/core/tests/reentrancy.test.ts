@@ -963,6 +963,24 @@ describe('a page that goes from one book to another', () => {
       },
     );
 
+    test.each(['a0 class', 'a1 class'])(
+      'a handback during the first hide (%s) preserves order',
+      (when) => {
+        const { a, b, section, pages } = pair(4);
+        const button = document.createElement('button');
+        button.dataset['name'] = 'button';
+        section.append(button);
+        a.loadFromHTML(pages);
+        settle();
+        b.once('ready', () => b.clear());
+        once(when, () => b.loadFromHTML(pages.slice(0, 1)));
+        a.clear();
+        expect(onCallback).toBeNull();
+        settle();
+        expect(names(section)).toEqual(['a0', 'a1', 'a2', 'a3', 'button']);
+      },
+    );
+
     test('a page that another book still has is not taken back', () => {
       const { a, b, section, pages } = pair(4);
       a.loadFromHTML(pages);
@@ -1324,6 +1342,64 @@ test('an update of a book in another size, from a page it hands back as it is de
   expect(faults(s, 'gone')).toEqual([]);
 });
 
+test('a resize during undressing leaves no side classes either', () => {
+  const { s, resize } = sized(390, live('a', 8));
+  s.book.turnToPage(3);
+  settle();
+  onCallback = (label) => {
+    if (label !== 'a3 class' || s.pages[3]?.classList.contains('--shown')) return;
+    onCallback = null;
+    resize(500);
+    s.book.update();
+  };
+  s.book.updateFromHtml([]);
+  expect(onCallback).toBeNull();
+  settle();
+  expect(s.pages.map((p) => p.className).filter(Boolean)).toEqual([]);
+});
+
+test.each(['ltr', 'rtl'] as const)(
+  'a resize while dropping pages leaves no side classes (%s)',
+  (readingDirection) => {
+    const { s, resize } = sized(390, live('a', 8));
+    s.book.updateSettings({ readingDirection });
+    s.book.turnToPage(3);
+    settle();
+    once('a7 disconnected', () => {
+      resize(500);
+      s.book.update();
+    });
+    s.book.updateFromHtml(plain(6));
+    expect(onCallback).toBeNull();
+    settle();
+    expect(s.pages.map((p) => p.className).filter(Boolean)).toEqual([]);
+  },
+);
+
+test.each([
+  [false, 0, 3],
+  [true, 7, 2],
+] as const)(
+  'an absolute turn keeps its leaf during a resize at commit (covers %s, from %i to %i)',
+  (covers, from, to) => {
+    const { s, resize } = sized(500, live('a', 8), covers);
+    s.book.turnToPage(from);
+    settle();
+    let rotated = false;
+    onCallback = (label) => {
+      if (rotated || label !== `a${to} class` || !s.book.getVisiblePages().includes(to)) return;
+      rotated = true;
+      resize(390);
+      s.book.update();
+    };
+    expect(s.book.flipToPage(to)).toBe(true);
+    settle();
+    expect(rotated).toBe(true);
+    expect(s.book.getVisiblePages()).toEqual([to]);
+    expect(faults(s, s.pages)).toEqual([]);
+  },
+);
+
 const jumps = [
   // The second page of a spread in landscape.
   [500, 390, false, 3, [3]],
@@ -1434,36 +1510,108 @@ test('what a listener lays out, as a page has the book redrawn, stays', () => {
   expect(faults(s, s.pages)).toEqual([]);
 });
 
+test.each(['loadFromHTML', 'updateFromHtml'] as const)(
+  '%s releases its previous collection even when the book is kept after destroy',
+  (replace) => {
+    const { book } = stage(...portrait, true);
+    const previous = testCollection(book);
+    book[replace](plain(3));
+    // A destroyed collection still holds its source NodeList and its renderer.
+    const retained = (): boolean => Object.values(book).includes(previous);
+    const afterSwap = retained();
+    book.destroy();
+    expect([afterSwap, retained()]).toEqual([false, false]);
+  },
+);
+
+test('a superseded reload lets an orientation listener turn the new book', () => {
+  const { s, resize } = sized(390, plain(8));
+  s.book.turnToPage(3);
+  const turned: boolean[] = [];
+  once('b0 connected', () => {
+    s.book.updateFromHtml(s.pages);
+    s.book.once('changeOrientation', () => turned.push(s.book.flipNext()));
+    resize(500);
+    s.book.update();
+  });
+  s.book.loadFromHTML(live('b', 1));
+  settle();
+  expect(onCallback).toBeNull();
+  expect(turned).toEqual([true]);
+  expect(s.book.getVisiblePages()).toEqual([4, 5]);
+  expect(faults(s, s.pages)).toEqual([]);
+});
+
+test('an update superseded during adoption does not suppress a redraw of the new book', () => {
+  const { s, resize } = sized(390, plain(8));
+  const newer = plain(6);
+  once('b0 connected', () => {
+    s.book.updateFromHtml(newer);
+    resize(500);
+    s.book.update();
+  });
+  s.book.updateFromHtml(live('b', 4));
+  expect(onCallback).toBeNull();
+  settle();
+  expect(s.book.getVisiblePages()).toEqual([0, 1]);
+  expect(newer.filter((p) => p.classList.contains('--shown'))).toEqual(newer.slice(0, 2));
+});
+
+test.each(['update', 'updateSettings'])(
+  'only the installed pages announce a resize from %s',
+  (how) => {
+    const { s, resize } = sized(390, plain(8));
+    s.book.turnToPage(3);
+    const moves: number[][] = [];
+    s.book.on('flip', ({ data }) => moves.push([data.page, data.pageCount]));
+    once('b0 connected', () => {
+      resize(500);
+      if (how === 'update') s.book.update();
+      else s.book.updateSettings({ drawShadow: false });
+    });
+    s.book.updateFromHtml([...s.pages, ...live('b', 1)]);
+    settle();
+    expect(onCallback).toBeNull();
+    expect(moves).toEqual([[2, 9]]);
+    expect(s.book.getVisiblePages()).toEqual([2, 3]);
+  },
+);
+
 describe('a listener that turns the book, as a page lays it out during an update', () => {
   const copies = (book: PageFlip): number =>
     book.getBlockElement().querySelectorAll('[data-stf-clone]').length;
 
-  test('is refused: that is still the old book', () => {
-    const { s, resize } = sized(390, live('a', 8));
-    s.book.turnToPage(3);
-    const turned: boolean[] = [];
-    const rejected: string[] = [];
-    s.book.on('flip', () => {
-      // Not the new book, when that opens.
-      if (turned.length === 0) turned.push(s.book.flipNext());
-    });
-    s.book.on('turnRejected', (e) => rejected.push(e.data.reason));
-    // The page is taken out as the new ones are put in.
-    once('a7 disconnected', () => {
+  test.each(['loadFromHTML', 'updateFromHtml'] as const)(
+    'is refused during %s: that is still the old book',
+    (replace) => {
+      const { s, resize } = sized(390, live('a', 8));
+      s.book.turnToPage(3);
+      const turned: boolean[] = [];
+      const rejected: string[] = [];
+      // Only a full reload can still show the old book during adoption.
+      s.book.once(replace === 'loadFromHTML' ? 'flip' : 'changeOrientation', () => {
+        turned.push(s.book.flipNext());
+      });
+      s.book.on('turnRejected', (e) => rejected.push(e.data.reason));
+      once(replace === 'loadFromHTML' ? 'b0 connected' : 'a7 disconnected', () => {
+        resize(500);
+        s.book.update();
+        expect(turned).toEqual([false]);
+      });
+      const next = live('b', 6);
+      s.book[replace](next);
+      // A full reload created a new block. Give it the same measured width.
       resize(500);
       s.book.update();
+      expect(onCallback).toBeNull();
       expect(turned).toEqual([false]);
-    });
-    const next = plain(6);
-    s.book.updateFromHtml(next);
-    expect(onCallback).toBeNull();
-    expect(rejected).toEqual(['superseded']);
-    expect(s.book.isAnimating()).toBe(false);
-    settle();
-    expect(s.book.getVisiblePages()).toEqual([2, 3]);
-    // Of the pages now in it. An old one keeps `--left` or `--right`: FB-D21.
-    expect(faults({ ...s, pages: next }, next)).toEqual([]);
-  });
+      expect(rejected).toEqual(['superseded']);
+      expect(s.book.isAnimating()).toBe(false);
+      settle();
+      expect(s.book.getVisiblePages()).toEqual(replace === 'loadFromHTML' ? [0, 1] : [2, 3]);
+      expect(faults({ ...s, pages: next }, next)).toEqual([]);
+    },
+  );
 
   test('may turn the new one', () => {
     const { s, resize } = sized(390, plain(8));
@@ -1644,6 +1792,75 @@ test.each([
   expect(s.book.getOrientation()).toBe('portrait');
   expect(s.book.getVisiblePages()).toEqual([3]);
   expect(faults(s, s.pages)).toEqual([]);
+});
+
+test('an invalid absolute target stays invalid if settling destroys the book', () => {
+  const { book } = stage(...portrait, true);
+  book.flipNext();
+  settle(2);
+  book.once('changeState', () => book.destroy());
+  expect(() => book.flipToPage(99)).toThrow(
+    expect.objectContaining({ code: 'PAGE_NOT_IN_SPREAD' }),
+  );
+  expect(book.isDestroyed()).toBe(true);
+});
+
+test.each([0, 64])(
+  'a drag released inside flipping keeps the absolute destination (%i ms)',
+  (flippingTime) => {
+    const { s } = sized(390, plain(8));
+    s.book.updateSettings({ flippingTime });
+    s.book.turnToPage(3);
+    settle();
+    s.book.once('changeState', () => {
+      s.book.startUserTouch({ x: 289, y: 70 });
+      s.book.userMove({ x: 270, y: 70 }, true);
+      s.book.userMove({ x: 50, y: 90 }, true);
+      s.book.userStop({ x: 50, y: 90 });
+    });
+    expect(s.book.flipToPage(6)).toBe(true);
+    settle();
+    expect(s.book.getVisiblePages()).toEqual([6]);
+    expect(s.book.getState()).toBe('read');
+  },
+);
+
+test('an absolute turn started by a throwing listener keeps its target', () => {
+  const { s } = sized(390, plain(8));
+  const accepted: boolean[] = [];
+  s.book.once('changeState', () => {
+    accepted.push(s.book.flipToPage(6));
+    throw new Error('observer');
+  });
+  expect(() => s.book.flipToPage(4)).toThrow('observer');
+  settle();
+  expect(accepted).toEqual([true]);
+  expect(s.book.getVisiblePages()).toEqual([6]);
+  expect(s.book.getState()).toBe('read');
+});
+
+test('a caught orientation error does not reopen turns for the page still being drawn', () => {
+  const { s, resize } = sized(390, plain(8));
+  const next = live('b', 8);
+  const result: unknown[] = [];
+  s.book.once('changeOrientation', () => {
+    throw new Error('observer');
+  });
+  onCallback = (label) => {
+    if (label !== 'b0 class' || !next[0]?.classList.contains('--shown')) return;
+    onCallback = null;
+    resize(500);
+    try {
+      s.book.update();
+    } catch (error: unknown) {
+      result.push(String(error));
+    }
+    result.push(s.book.flipNext());
+  };
+  s.book.updateFromHtml(next);
+  settle();
+  expect(result).toEqual(['Error: observer', false]);
+  expect(s.book.getVisiblePages()).toEqual([0, 1]);
 });
 
 test.each([99, -1, 1.5, NaN])('a turn to page %d throws, whatever overtakes it', (page) => {

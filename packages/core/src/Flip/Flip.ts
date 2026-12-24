@@ -75,17 +75,8 @@ export class Flip {
    */
   private turnDirection: FlipDirection = FlipDirection.FORWARD;
 
-  /**
-   * Where an in-flight `flipToPage` intends to land, expressed as the spread
-   * index the one-step commit has to *step off from* (target ∓ 1).
-   *
-   * It lives here rather than in the collection because the collection's index
-   * is public: parking the phantom there for the whole animation is what let a
-   * second `flipToPage` read a spread the book was not on. `null` for every
-   * relative turn — `flipNext`, a drag, a click — which lands one spread over
-   * from wherever the book actually is.
-   */
-  private pendingTarget: number | null = null;
+  /** The requested leaf of this calculation, even if a listener releases it by hand. */
+  private pendingTarget: number | undefined;
 
   /**
    * Pages whose *drawing* density this turn overrode, so it can be put back.
@@ -230,17 +221,14 @@ export class Flip {
   }
 
   /**
-   * The one turn-starting path. `target` is the absolute spread destination for
-   * `flipToPage` and `null` for every relative turn.
-   *
-   * The order here is load-bearing: an already-running animation is finished
-   * *before* `pendingTarget` is overwritten, so the outgoing turn commits its
-   * own destination rather than the incoming one.
+   * Borrow the phantom spread during setup only. Keep the actual destination
+   * with the calculation until commit or reset, including on a nested release.
    */
   private runFlip(
     globalPos: Point,
     direction: FlipDirection | undefined,
-    target: number | null,
+    phantom: number | null,
+    target?: number,
   ): boolean {
     // the flipping process is already running
     if (!this.finishOutgoingTurn()) {
@@ -254,7 +242,7 @@ export class Flip {
     const droppingFold = this.calc !== null;
     const outgoing = this.turnGeneration;
 
-    if (!this.start(globalPos, direction, target)) {
+    if (!this.start(globalPos, direction, phantom)) {
       // A refused turn has thrown that fold away, so it has to be torn down
       // here: the renderer still held its mover (for portrait, the clone) and
       // kept drawing it, and nothing handed the state back. Measured: a fast
@@ -273,11 +261,7 @@ export class Flip {
       return false;
     }
 
-    // AFTER `start()`, because `start()` opens with `reset()` and `reset()` now
-    // drops the target. Setting it first — as this did — meant the turn's own
-    // setup wiped it on the way past.
     this.pendingTarget = target;
-
     const calc = this.calc;
     if (calc === null) return false;
 
@@ -669,7 +653,8 @@ export class Flip {
    */
   public flipToPage(page: number, corner: FlipCorner): boolean {
     const load = this.app[LOAD_GENERATION];
-    const exists = this.app[GET_COLLECTION]().getSpreadIndexByPage(page) !== null;
+    const collection = this.app[GET_COLLECTION]();
+    const exists = collection.getSpreadIndexByPage(page) !== null;
 
     // Finish any turn already in flight *before* reading the index. Policy:
     // finish-then-restart. A second `flipToPage` used to read the phantom index
@@ -695,7 +680,6 @@ export class Flip {
     const overtaken = !this.finishOutgoingTurn() || this.app[LOAD_GENERATION] !== load;
     if (exists && overtaken) return false;
 
-    const collection = this.app[GET_COLLECTION]();
     const current = collection.getCurrentSpreadIndex();
     const next = collection.getSpreadIndexByPage(page);
 
@@ -743,33 +727,10 @@ export class Flip {
     const dir = next > current ? FlipDirection.FORWARD : FlipDirection.BACK;
     const phantom = dir === FlipDirection.FORWARD ? next - 1 : next + 1;
 
-    // The phantom's whole lifetime is inside `runFlip` now — installed across
-    // `start()`, restored before anything can observe it, re-installed for the
-    // instant of the commit. This method used to install it here and unpick the
-    // restore afterwards by inspecting `pendingTarget`, which could not tell
-    // "the turn never started" from "an instant turn already landed" once a
-    // nested turn was in the mix, and left the two spread getters disagreeing.
+    // The phantom selects the destination leaves. Commit the requested page,
+    // including when it was the second leaf and the spread splits mid-commit.
+    const started = this.runFlip(this.cornerPoint(corner), dir, phantom, page);
 
-    // The collection's spread index is borrowed for the duration of `start()`
-    // only: `getFlippingPage` / `getBottomPage` read it, and pointing it one
-    // spread short of the target is what makes the *destination* pages animate
-    // in rather than the neighbouring ones. It is put back before this call
-    // returns and re-installed for the instant the commit needs it, so no
-    // caller ever observes the phantom — that is what made
-    // `getCurrentPageIndex()` and `getCurrentSpreadIndex()` disagree mid-turn,
-    // and what made the *next* `flipToPage` compute its direction from it.
-    let started = false;
-    try {
-      started = this.runFlip(this.cornerPoint(corner), dir, phantom);
-    } catch (err: unknown) {
-      this.pendingTarget = null;
-      throw err;
-    }
-
-    // Read-and-clear HERE, because this path does not go through
-    // `PageFlip.requestTurn` — `PageFlip.flip` calls this method directly. A
-    // `superseded` left standing would attach itself to some unrelated later
-    // refusal and report "a newer turn is running" for a book at its boundary.
     // Read-and-clear HERE, because this path does not go through
     // `PageFlip.requestTurn` — `PageFlip.flip` calls this method directly. A
     // `superseded` left standing would attach itself to some unrelated later
@@ -1018,10 +979,8 @@ export class Flip {
       // callback function
       if (!this.calc) return;
 
-      // Read-and-clear: the intent belongs to *this* turn, whether or not it
-      // ends up committing one.
       const target = this.pendingTarget;
-      this.pendingTarget = null;
+      this.pendingTarget = undefined;
 
       // A settling turn (commit or snap-back) drops its portrait copy FIRST,
       // before `flip` and `read` hand control to consumer code. After `flip`,
@@ -1038,11 +997,10 @@ export class Flip {
         // is gone. But a page can ask for another before they get that far, which
         // finishes this one here.
         if (isTurned && this.app[GET_COLLECTION]().getSpreadCount() === spreads) {
-          // A `flipToPage` re-installs its phantom index for exactly this
-          // instant, so the one-step commit below steps off it and lands on the
-          // requested spread. Between `start()` and here the collection reported
-          // the truth.
-          if (target !== null) this.app[GET_COLLECTION]()[SET_SPREAD_INDEX](target);
+          if (target !== undefined) {
+            this.app[GET_COLLECTION]().show(target);
+            return;
+          }
 
           // The SEMANTIC direction, not `calc.getDirection()` — that one is the
           // geometric side and is inverted under `direction: 'rtl'`.
@@ -1291,14 +1249,7 @@ export class Flip {
     this.calc = null;
     this.flippingPage = null;
     this.bottomPage = null;
-
-    // The absolute destination belongs to the TURN, so anything that destroys
-    // the turn destroys it too. It used to survive: `fold()`'s V1 cancellation
-    // reset the calculation and left `pendingTarget` behind, so the reader who
-    // grabbed a `flip(5)` mid-flight and dragged the leaf across the spine had
-    // their own one-step turn consume the stale target and land on page 5.
-    // Their drag, someone else's destination.
-    this.pendingTarget = null;
+    this.pendingTarget = undefined;
 
     this.suppressProgress = false;
 
@@ -1339,9 +1290,6 @@ export class Flip {
     // longer yours", whether it was replaced or destroyed.
     this.turnGeneration += 1;
 
-    // The destination goes with the turn: the pages it referred to are the ones
-    // being replaced.
-    this.pendingTarget = null;
     const generation = this.turnGeneration;
     this.reset();
     // That wrote classes, which can run a page's own code. A turn begun there is

@@ -177,9 +177,12 @@ export const VISIBLE_PAGES = Symbol('flipbook.visiblePages');
  */
 export const LOAD_GENERATION = Symbol('flipbook.loadGeneration');
 
+/** The outgoing pages of updateFromHtml must no longer be laid out. */
+export const REPLACING_PAGES = Symbol('flipbook.replacingPages');
+
 /**
- * Re-bases the collection on another spread WITHOUT showing it. `Flip`'s seam,
- * used to select the two leaves of a turn and to re-base before a commit.
+ * Re-bases the collection on another spread WITHOUT showing it. Flip borrows
+ * the index to select the turning leaves. PageFlip realigns it on rotation.
  *
  * Public, it wrote `currentSpreadIndex` while leaving `currentPageIndex`
  * behind, so the book displayed one spread and believed it was on another —

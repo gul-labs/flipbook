@@ -14,15 +14,15 @@ checklist is the open list.
 This page is the **checklist** of open items beside the locked 3.0 surface
 ([API-CONTRACT.md](./API-CONTRACT.md)).
 
-| Section                  | May reopen locked surface?          |
-| ------------------------ | ----------------------------------- |
-| Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1, FB-D15 to FB-D21             |
-| API additions            | No — additive only                  |
-| Contract amendments      | **Yes — owner + ADR required**      |
-| Conditional              | Evidence gate first                 |
-| Internal / architecture  | No (unless it changes public types) |
-| Examples & OSS polish    | No                                  |
+| Section                  | May reopen locked surface?            |
+| ------------------------ | ------------------------------------- |
+| Honesty / docs (do next) | No                                    |
+| Known defects            | FB-D1, FB-D15 to FB-D18, FB-D22 to 27 |
+| API additions            | No — additive only                    |
+| Contract amendments      | **Yes — owner + ADR required**        |
+| Conditional              | Evidence gate first                   |
+| Internal / architecture  | No (unless it changes public types)   |
+| Examples & OSS polish    | No                                    |
 
 Accepted constraints that are **not** work items:
 [KNOWN-LIMITATIONS.md](./KNOWN-LIMITATIONS.md).  
@@ -134,29 +134,64 @@ Each was reproduced with an executed probe. The open ones need a design decision
       pages, and gave them back first, put them after the rest. See
       [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#two-copies-of-the-engine-on-one-page).
       (2026-12-24)
-- [ ] **FB-D19 Pages out of order after a `clear()`, within one copy.** `clear()`
-      first takes the engine's classes off the pages, and only then puts them back,
-      last to first. If a page's code, as it loses its class in that first part,
-      gives some of the pages to another book, and that one hands them back at once,
-      what they go in front of is still in the first book: they come after the other
-      pages and any markup that followed them. The recorded sibling is the anchor, or
-      else the page restored just before (`packages/core/src/UI/UI.ts:500`,
-      `restorePosition`). All the pages together keep their order. The same in 3.2.3.
-      Pages handed back later, while the first book is putting its own back, do go to
-      their places, as in 3.2.3, and a field with the focus in a page that has to be
-      moved for that loses it, also as in 3.2.3. One that the host has put into
-      another element meanwhile stays there. (2026-12-24)
-- [ ] **FB-D20 `flipToPage` does not keep the page asked for through a change of
-      orientation.** In landscape `flipToPage(3)` turns to the spread of 2 and 3, and
-      the commit only knows that spread (`packages/core/src/Flip/Flip.ts:744` and
-      `:1045`; `packages/core/src/Collection/PageCollection.ts:465`). If a page's
-      callback makes the book portrait during that commit, it settles on 2;
-      `turnToPage(3)` settles on 3. (2026-12-24)
-- [ ] **FB-D21 `--left` or `--right` left on a page that an update dropped.** When a
-      dropped page's `disconnectedCallback` resizes the book, the outgoing pages are
-      still the book's, so they are laid out once more, those already handed back
-      included (`packages/core/src/PageFlip.ts:910`, `updateItems`, before
-      `previous.destroy()`). The same in 3.2.3, on one page instead of two.
+- [x] **Reentrant navigation.** At fff4f15, a caught orientation error left
+      the turn barrier open (`PageFlip.ts:835`). An invalid `flipToPage` could
+      report `DESTROYED` instead of `PAGE_NOT_IN_SPREAD` if the previous turn's
+      listener destroyed the book (`Flip/Flip.ts:698`). A listener starting its
+      own absolute turn and then throwing also lost the new target
+      (`Flip/Flip.ts:765`).
+- [x] **Swap lifetime and notifications.** At fff4f15, `PageFlip.ts:802` kept
+      the previous collection and its source elements after replacement and even
+      destruction. A resize during adoption also called `show()` on the outgoing
+      collection (`PageFlip.ts:404,1152`), announcing the same move twice with
+      different page counts.
+- [x] **FB-D19 Page order after an early handback.** `clear()` records the
+      original order before hiding any page. If a class callback hands pages to
+      another book from the same copy of the engine and that book immediately
+      returns them, the first book restores their positions once the following
+      siblings are back. A page moved elsewhere stays there. Moving a page to
+      restore its order can still blur a field inside it. (2026-12-24)
+- [x] **FB-D20 Absolute turns during a change of orientation.** `flipToPage`
+      keeps the requested page through the commit. If a page callback splits a
+      landscape spread during that commit, the requested leaf stays visible,
+      just as with `turnToPage`. (2026-12-24)
+- [x] **FB-D21 Side classes on dropped pages.** A resize while `updateFromHtml`
+      releases a page no longer puts `--left` or `--right` back on it. The new
+      collection sets the sides when it opens. (2026-12-24)
+- [ ] **FB-D22 With `flippingTime={0}`, an editor on the page turned to does not
+      always take the focus** (React). A control that focuses itself as it is
+      mounted on the arriving page got the focus in 4 of 30 browser runs; the
+      book took it in the others. The same in 3.2.3. Not reproduced with an
+      animated turn. (2026-12-24)
+- [ ] **FB-D23 The browser can blur a control before React renders the turn**
+      (React), so the `onBlur` of the render before the turn runs, not the one
+      the turn's render would have set (22 of 64 browser runs; 23 of 64 in
+      3.2.3). (2026-12-24)
+- [ ] **FB-D24 A shown page can stay `inert` until React's next render**
+      (React). `inert` follows the render, not the engine's event. While a jump
+      or an instant turn is suspended (Suspense, a transition), the page turned
+      to stays `inert` until something else renders, so a control on it cannot be
+      focused inside `onPageChange`. The same in 3.2.3. An attempt to open the
+      page before, or right after, the handler reordered page events for a page
+      that turns the book when it becomes reachable (commits 485f2b9, abdf2b0).
+      (2026-12-24)
+- [ ] **FB-D25 Steady turning with `lazyRadius` and component pages still loses
+      turns** (React). Of 9 turns asked for at a steady pace, 6, 7 and 8 were
+      made at radius 1, 2 and 3; 3.2.3 made 5. A turn asked for while a page that
+      would be visible is still a placeholder is dropped. See also FB-D8.
+      (2026-12-24)
+- [ ] **FB-D26 Focus after a control is kept but rendered hidden** (React).
+      When the control that had the focus on the page turned to is blurred and
+      then rendered `hidden` (not removed), focus stays on the document body; the
+      book takes it only when the control is removed or its page is out of sight
+      (`packages/react/src/HTMLFlipBook.tsx`, the visibility test looks at the
+      page, not at the control). Found in review of 27e3104. (2026-12-24)
+- [ ] **FB-D27 Test gaps.** The second `collectWorkingSet()` check in
+      `Render.clear()` has no test that fails without it. Restoring a page's
+      position after a handback can still blur a focused control inside it when
+      the page has to move. The React fuzz against the 3.2.3 binding differs in 7
+      of 400 seeds, in focus only (seeds 74, 158, 342: body in 3.2.3, the book
+      now; 29, 245, 308, 364: the harness focuses a page that is `inert`).
       (2026-12-24)
 
 ---

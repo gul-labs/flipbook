@@ -446,7 +446,7 @@ export class UI {
    *   exactly the engine's own class names come off — minus any the leaf
    *   already had when it was adopted.
    */
-  public clear(): void {
+  public clear(beforeRestore?: () => boolean): void {
     // Hand back only what we took, to WHERE we took it from. See `adopted`.
     //
     // Reverse order, and that is load-bearing: consecutive pages are each
@@ -459,10 +459,10 @@ export class UI {
     //
     // By when each leaf was FIRST adopted, not by this map's own order: a
     // reload may have taken them over from the last book in another one.
+    const leaves = Array.from(this.adopted);
+    if (beforeRestore && !beforeRestore()) return;
     let following: HTMLElement | null = null;
-    for (const [item, original] of Array.from(this.adopted).sort(
-      ([, a], [, b]) => b.order - a.order,
-    )) {
+    for (const [item, original] of leaves.sort(([, a], [, b]) => b.order - a.order)) {
       // Not one that a page's own code has given to a book, dropped, or put somewhere
       // else meanwhile. But one that such a book has handed back already is put in its
       // place again: what it goes in front of was not there yet.

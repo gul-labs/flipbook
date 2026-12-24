@@ -3,7 +3,13 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import { at } from '../arrayAccess';
-import { GET_UI, GET_COLLECTION, ADOPT_ORIENTATION, INVALIDATE_FOLD_GEOMETRY } from '../internal';
+import {
+  GET_UI,
+  GET_COLLECTION,
+  ADOPT_ORIENTATION,
+  INVALIDATE_FOLD_GEOMETRY,
+  REPLACING_PAGES,
+} from '../internal';
 import type { PageFlip } from '../PageFlip';
 import type { Point, PageRect, RectPoints } from '../BasicTypes';
 import { finishAll } from '../Event/EventObject';
@@ -838,6 +844,10 @@ export class Render {
       }
       if (this.app.isDestroyed()) return;
     }
+
+    // A resize can run while UI is stripping the old pages' classes.
+    // Let the incoming collection set its own sides when it opens.
+    if (this.app[REPLACING_PAGES]()) return;
 
     if (this.rightPage !== null) {
       this.rightPage.setOrientation(PageOrientation.RIGHT);

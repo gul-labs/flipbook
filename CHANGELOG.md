@@ -6,6 +6,10 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Fixed — core
 
+- **Replacing pages.** A resize from a page being added or removed by `updateFromHtml` announces the move once, with the new page count. It also leaves dropped pages free of the engine's side classes. The book releases its reference to the previous collection after an update or reload.
+- **Turns during callbacks.** If a listener starts another `flipToPage` and then throws, the new turn keeps its destination. An invalid target still raises `PAGE_NOT_IN_SPREAD` if a listener destroys the book while the previous turn finishes. Catching an error from an orientation listener no longer lets a page turn the book while the update is still drawing it.
+- **A resize as `flipToPage` lands.** If a page callback changes the layout from two pages to one during the commit, the requested page stays visible even when it was second in the spread.
+- **Page order after `clear()`.** If a page callback passes some pages to another book from the same copy of the engine and that book immediately returns them, they go back in their original order. Moving a page back into position can blur a field inside it.
 - **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
 - **After an error from a listener** the book could stay in the middle of a turn, follow a mouse with no button pressed, or turn a page on its own. It now comes to rest, or finishes the turn, and the error still gets out: from a call such as `turnToPage` to its caller, from an animation frame or pointer input to the browser's error handler. Errors thrown while `destroy()` runs all go to that handler, and the book is still taken down.
 - **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
@@ -40,7 +44,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **74.63 kB raw / 19.20 kB brotli / 21.66 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 7.09 kB raw, 2.04 kB brotli and 2.40 kB gzip; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **74.75 / 19.25 / 21.75 kB**, approved by the owner.
+- The HTML engine is **74.71 kB raw / 19.21 kB brotli / 21.69 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 7.17 kB raw, 2.05 kB brotli and 2.43 kB gzip; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **74.75 / 19.25 / 21.75 kB**, approved by the owner.
 
 ## 3.2.3
 

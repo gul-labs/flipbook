@@ -10,6 +10,7 @@ import {
   GET_BLOCK,
   GET_COLLECTION,
   REPLACE_PAGES,
+  REPLACING_PAGES,
   GET_FLIP,
   VISIBLE_PAGES,
   ADOPT_ORIENTATION,
@@ -139,6 +140,10 @@ function resolveStartPage(pages: PageCollection, pageCount: number, requested: n
 
   return pages.getSpreadIndexByPage(clamped) === null ? 0 : clamped;
 }
+
+// A reload owns its generation, an update its outgoing collection. Once the
+// incoming pages are installed their listeners may navigate during opening.
+type PageMove = number | PageCollection | 'opening';
 
 export class PageFlip extends EventObject {
   private mousePosition: Point = { x: 0, y: 0 };
@@ -401,7 +406,18 @@ export class PageFlip extends EventObject {
     if (this.destroyed) return;
 
     this.render?.update();
-    this.pages?.show();
+    this.redraw();
+  }
+
+  /** @internal */
+  public [REPLACING_PAGES](): boolean {
+    return this.pages === this.movingPages;
+  }
+
+  private redraw(): void {
+    // During updateItems the outgoing collection survives only to seed a nested
+    // load. Showing it here would announce the same move again with the old count.
+    if (!this[REPLACING_PAGES]()) this.pages?.show();
   }
 
   /**
@@ -798,9 +814,7 @@ export class PageFlip extends EventObject {
     this.behindBarrier(
       () => this.abandonInFlightTurn(),
       () => {
-        if (this.superseded(generation)) return;
-        this.outgoing = this.pages;
-        swap(generation);
+        if (!this.superseded(generation)) swap(generation);
       },
     );
   }
@@ -812,17 +826,14 @@ export class PageFlip extends EventObject {
    * would be aimed at pages about to go, as in {@link swapPages}. A first load has
    * no book to turn, and says so.
    */
-  private whileMovingPages<T>(move: () => T): T {
-    this.movingPages = this.pages !== null;
+  private whileMovingPages<T>(move: () => T, phase: PageMove = 'opening'): T {
+    this.movingPages = this.pages !== null && phase;
     try {
       return move();
     } finally {
       this.movingPages = false;
     }
   }
-
-  /** The pages that a swap is about to replace, or has replaced. */
-  private outgoing: PageCollection | null = null;
 
   /**
    * An event of a load that is still putting its pages on screen: a listener may turn
@@ -831,9 +842,13 @@ export class PageFlip extends EventObject {
    */
   private withTurnsAllowed(announce: () => void): void {
     const { movingPages } = this;
-    if (this.pages !== this.outgoing) this.movingPages = false;
-    announce();
-    this.movingPages = movingPages;
+    if (movingPages !== this[LOAD_GENERATION] && movingPages !== this.pages)
+      this.movingPages = false;
+    try {
+      announce();
+    } finally {
+      this.movingPages = movingPages;
+    }
   }
 
   /**
@@ -856,7 +871,10 @@ export class PageFlip extends EventObject {
     // Before `new UI(...)`, for the same reason: a load that a `read` listener
     // has superseded must not have moved the caller's nodes.
     this.swapPages((generation) => {
-      const ui = this.whileMovingPages(() => new UI(this.block, this, this.setting, items));
+      const ui = this.whileMovingPages(
+        () => new UI(this.block, this, this.setting, items),
+        generation,
+      );
       const render = new Render(this, this.setting, ui.getDistElement());
       const pages = new HTMLPageCollection(this, render, ui.getDistElement(), items);
       this[ATTACH_MODE](ui, render, pages, generation);
@@ -939,7 +957,7 @@ export class PageFlip extends EventObject {
         this.pages = pages;
         pages[INHERIT_PAGE_INDEX](current);
         previous.destroy();
-      });
+      }, previous);
       if (this.superseded(generation)) return;
       this.whileMovingPages(() => {
         render.reload();
@@ -1149,7 +1167,7 @@ export class PageFlip extends EventObject {
   ): void {
     if (this.isDestroyed()) return;
 
-    this.pages?.show();
+    this.redraw();
 
     if (this.isDestroyed()) return;
 
@@ -1206,17 +1224,16 @@ export class PageFlip extends EventObject {
     // L8's rule is "cleanup must complete". `destroy()` gets there by deferring
     // errors; here ordering achieves it without touching the synchronous
     // contract, which is the better trade for a method the engine survives.
-    pages.destroy();
-    // Removing a fold copy, and handing a page back below, run a page's own code.
-    // If that loads other pages, they are what the book shows.
-    if (this.superseded(generation)) return;
-    // Emptying the collection is not enough: the renderer holds its own
-    // left/right/flipping/bottom references, so the rAF loop went on painting
-    // the pages that had just been discarded.
-    render.releasePages();
-    if (this.superseded(generation)) return;
-    this.resetUserGesture();
-    ui.clear();
+    ui.clear(() => {
+      // Snapshot the return order before even the first hide can hand pages to
+      // another book. A nested load owns both the renderer and the DOM after it.
+      pages.destroy();
+      if (this.superseded(generation)) return false;
+      render.releasePages();
+      if (this.superseded(generation)) return false;
+      this.resetUserGesture();
+      return !this.superseded(generation);
+    });
     if (this.superseded(generation)) return;
 
     this.flipController?.abandon();
@@ -1247,11 +1264,12 @@ export class PageFlip extends EventObject {
   /** Whether anything was refused by the current barrier — see B5. */
   private barrierRefused = false;
 
-  /** TRUE while pages are being moved. See {@link whileMovingPages}. */
-  private movingPages = false;
+  /** During an update only the outgoing collection skips redraws. Keep it
+   * here just for the move, so a nested replacement can redraw immediately. */
+  private movingPages: false | PageMove = false;
 
   private isBarred(): boolean {
-    return this.turnBarrier || this.movingPages;
+    return this.turnBarrier || this.movingPages !== false;
   }
 
   /** Whether the barrier refuses the turn being requested; remembers that it did. */

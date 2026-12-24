@@ -23,7 +23,12 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { ADOPT_ORIENTATION, GET_UI, INVALIDATE_FOLD_GEOMETRY } from '../src/internal';
+import {
+  ADOPT_ORIENTATION,
+  GET_UI,
+  INVALIDATE_FOLD_GEOMETRY,
+  REPLACING_PAGES,
+} from '../src/internal';
 
 import { PageFlipError } from '../src/errors';
 import { FlipDirection } from '../src/Flip/Flip';
@@ -85,6 +90,7 @@ function makeHarness(
   const app = {
     [GET_UI]: () => ({ getDistElement: () => box }),
     getSettings: () => setting,
+    [REPLACING_PAGES]: () => false,
     [ADOPT_ORIENTATION]: updateOrientation,
     [INVALIDATE_FOLD_GEOMETRY]: () => undefined,
     isDestroyed: () => false,
