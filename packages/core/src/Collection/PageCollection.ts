@@ -14,6 +14,7 @@ import {
   SEED_OPENING_INDEX,
   SET_SPREAD_INDEX,
   VISIBLE_PAGES,
+  WITHOUT_TARGET,
 } from '../internal';
 import type { PageFlip } from '../PageFlip';
 import { FlipDirection } from '../Flip/Flip';
@@ -525,9 +526,11 @@ export class PageCollection {
   /** How many times a spread has been shown. */
   private shows = 0;
   /**
-   * The page that a jump or a turn is showing, until that call is done: a resize
-   * meanwhile, or several, are not to undo it. The page asked for, not the head of its
-   * spread, which can be another page once the book is in the other orientation.
+   * The page that a jump or a turn is showing, until that call is done: a resize from
+   * a page's own callback meanwhile, or several, are not to undo it. For `show(page)`
+   * the page asked for, not the head of its spread, which can be another page once the
+   * book is in the other orientation. A turn, `flipToPage` too, only knows the spread
+   * it goes to, so for that it is the head.
    */
   private arriving: number | null = null;
 
@@ -537,6 +540,22 @@ export class PageCollection {
       this.showSpread();
     } finally {
       this.arriving = null;
+    }
+  }
+
+  /**
+   * Run the consumer's listeners. The book reports the page it is on by then, and what
+   * they change is about that one: with the target still there, a listener that sizes
+   * the book by its page would go back and forth between the two for ever. Afterwards
+   * the target is back, unless they had something else shown.
+   */
+  public [WITHOUT_TARGET](listeners: () => void): void {
+    const { arriving, shows } = this;
+    this.arriving = null;
+    try {
+      listeners();
+    } finally {
+      if (this.shows === shows) this.arriving = arriving;
     }
   }
 

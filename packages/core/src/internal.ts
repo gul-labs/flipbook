@@ -225,3 +225,10 @@ export const SET_ORIENTATION_STYLE = Symbol('flipbook.setOrientationStyle');
  * one settle.
  */
 export const DROP_POINTER_GESTURE = Symbol('flipbook.dropPointerGesture');
+
+/**
+ * Runs the consumer's listeners without the page that a jump is still showing.
+ * `PageFlip.dispatch` only: called by anyone else, it would let a resize undo the
+ * jump, and `getCurrentPageIndex()` answer for another page than was asked for.
+ */
+export const WITHOUT_TARGET = Symbol('flipbook.withoutTarget');

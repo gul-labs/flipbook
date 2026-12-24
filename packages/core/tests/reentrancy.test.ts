@@ -936,6 +936,57 @@ describe('a page that goes from one book to another', () => {
       expect(pages.map((page) => page.className + page.style.cssText).join('')).toBe('');
     });
 
+    const ends = ['clear', 'destroy'] as const;
+    const early = ends.flatMap((first) =>
+      ends.flatMap((second) =>
+        ['a3 disconnected', 'a3 connected', 'a3 style', 'a2 disconnected'].flatMap((when) =>
+          [[0], [0, 1], [1]].map((given) => [first, second, when, given] as const),
+        ),
+      ),
+    );
+    test.each(early)(
+      'go back in order at a %s, after a %s of another book, from %s, that had %j',
+      (first, second, when, given) => {
+        const { a, b, section, pages } = pair(4);
+        const button = document.createElement('button');
+        button.dataset['name'] = 'button';
+        section.append(button);
+        a.loadFromHTML(pages);
+        settle();
+        const some = given.map((i) => pages[i] as HTMLElement);
+        b.on('ready', () => b[second]());
+        once(when, () => b.loadFromHTML(some));
+        a[first]();
+        expect(onCallback).toBeNull();
+        settle();
+        expect(names(section)).toEqual(['a0', 'a1', 'a2', 'a3', 'button']);
+      },
+    );
+
+    test('a page that another book still has is not taken back', () => {
+      const { a, b, section, pages } = pair(4);
+      a.loadFromHTML(pages);
+      settle();
+      once('a3 disconnected', () => b.loadFromHTML(pages.slice(0, 2)));
+      a.destroy();
+      settle();
+      expect(names(b.getBlockElement())).toEqual(['a0', 'a1']);
+      b.destroy();
+      expect(names(section)).toEqual(['a0', 'a1', 'a2', 'a3']);
+    });
+
+    test('a page that a newer update has dropped stays out', () => {
+      const { a, section, pages } = pair(4);
+      a.loadFromHTML(pages);
+      settle();
+      once('a3 disconnected', () => a.updateFromHtml(pages.slice(1, 3)));
+      a.clear();
+      expect(onCallback).toBeNull();
+      expect((pages[0] as HTMLElement).isConnected).toBe(false);
+      expect(names(a.getBlockElement())).toEqual(['a1', 'a2']);
+      expect(names(section)).toEqual(['a3']);
+    });
+
     test('go back in the order they were in', () => {
       const { a, b, section, pages } = pair(6);
       const caption = document.createElement('p');
@@ -1278,6 +1329,105 @@ describe.each(Object.keys(relayouts))('%s on a jump', (by) => {
       expect(s.book.getVisiblePages()).toContain(head);
     },
   );
+});
+
+describe.each([
+  [false, 3, 2],
+  [true, 2, 1],
+])('a listener that sizes the book by its page, hard covers %s', (hardCovers, asked, head) => {
+  test.each(['flip', 'changeState', 'changeOrientation'] as const)('from %s', (event) => {
+    // Ordinary pages.
+    const { s } = sized(500, plain(6), hardCovers);
+    const flips: number[] = [];
+    let calls = 0;
+    const lay = (): void => {
+      if ((calls += 1) > 20) return;
+      const on = s.book.getCurrentPageIndex();
+      s.book.updateSettings({ width: on === head ? 260 : 200 });
+    };
+    s.book.on(event, lay);
+    s.book.on('flip', (e) => flips.push(e.data.page));
+    // A turn only under way tells `changeState`, and only another size the third.
+    if (event !== 'flip') s.book.on('flip', lay);
+    s.book.turnToPage(asked);
+    settle();
+    expect(calls).toBeLessThan(5);
+    expect(flips).toEqual([head]);
+    expect(s.book.getVisiblePages()).toEqual([head]);
+    expect(s.book.getOrientation()).toBe('portrait');
+  });
+
+  test('another listener hears of one page', () => {
+    const { s } = sized(500, plain(6), hardCovers);
+    const flips: number[] = [];
+    s.book.on('flip', () => s.book.updateSettings({ width: 260 }));
+    s.book.on('flip', (e) => flips.push(e.data.page));
+    s.book.turnToPage(asked);
+    settle();
+    expect(flips).toEqual([head]);
+    expect(s.book.getVisiblePages()).toEqual([head]);
+  });
+});
+
+test('what a listener lays out, as a page has the book redrawn, stays', () => {
+  const { s } = sized(500, live('a', 8));
+  const flips: number[] = [];
+  s.book.on('flip', (e) => {
+    flips.push(e.data.page);
+    s.book.updateSettings({ width: 260 });
+  });
+  once('a3 class', () => {
+    s.book.update();
+    expect(flips).toEqual([2]);
+    s.book.update();
+  });
+  s.book.turnToPage(3);
+  settle();
+  expect(flips).toEqual([2]);
+  expect(s.book.getOrientation()).toBe('portrait');
+  expect(s.book.getVisiblePages()).toEqual([2]);
+  expect(faults(s, s.pages)).toEqual([]);
+});
+
+test('a turn that a listener begins in the book an update replaces does not go on', () => {
+  const { s, resize } = sized(390, live('a', 8));
+  s.book.turnToPage(3);
+  let turned: unknown = 'not asked';
+  s.book.on('flip', () => {
+    if (turned === 'not asked') turned = s.book.flipNext();
+  });
+  // The page is taken out as the new ones are put in: the old book is still there.
+  once('a7 disconnected', () => {
+    resize(500);
+    s.book.update();
+  });
+  const next = plain(6);
+  s.book.updateFromHtml(next);
+  expect(turned).toBe(true);
+  expect(s.book.isAnimating()).toBe(false);
+  const page = s.book.getCurrentPageIndex();
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(page);
+  // Of the pages now in it. An old one keeps `--left` or `--right`: FB-D21.
+  expect(faults({ ...s, pages: next }, next)).toEqual([]);
+});
+
+test('a turn to a page of a book that is replaced as the last turn ends is overtaken', () => {
+  const s = stage(...portrait, true);
+  const next = plain(2);
+  expect(s.book.flipNext()).toBe(true);
+  settle(2);
+  let replaced = false;
+  s.book.on('changeState', ({ data }) => {
+    if (replaced || data.state !== 'read') return;
+    replaced = true;
+    s.book.updateFromHtml(next);
+  });
+  let turned: unknown;
+  expect(() => (turned = s.book.flipToPage(5))).not.toThrow();
+  expect(turned).toBe(false);
+  settle();
+  expect(faults(s, next)).toEqual([]);
 });
 
 test('a resize after a jump is over goes by the page the book reports', () => {

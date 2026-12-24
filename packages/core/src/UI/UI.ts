@@ -463,7 +463,15 @@ export class UI {
     for (const [item, original] of Array.from(this.adopted).sort(
       ([, a], [, b]) => b.order - a.order,
     )) {
-      if (!this.undress(item, original)) continue;
+      // Not one that a page's own code has given to a book, or dropped, meanwhile. But
+      // one that such a book has handed back already is put in its place again: what
+      // it goes in front of was not there yet.
+      if (
+        !this.undress(item, original) &&
+        (leafOwner.has(item) || nodeOf(item, 'parentNode') === null)
+      ) {
+        continue;
+      }
       this.restorePosition(item, original, following);
       following = item;
     }

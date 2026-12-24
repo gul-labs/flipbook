@@ -123,8 +123,8 @@ const randomFrom = (seed: number) => (): number => {
   return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 };
 
-/** Run one seed, and say what is wrong. */
-function wrongWith(seed: number): string | null {
+/** Run one seed, and say what is wrong. `listens`: with listeners that lay the book out. */
+function wrongWith(seed: number, listens = false): string | null {
   const random = randomFrom(seed);
   const below = (n: number): number => Math.floor(random() * n);
   const chance = (p: number): boolean => random() < p;
@@ -153,7 +153,40 @@ function wrongWith(seed: number): string | null {
       return page;
     });
   const hosts: HTMLElement[] = [];
-  const books = [0, 1].map(() => {
+  // Of its own, so that a seed without listeners is not another one for having them.
+  const listening = randomFrom(~seed);
+  /** A host that lays the book out by the page it is on, whenever it hears something. */
+  const listen = (book: PageFlip, host: HTMLElement, name: string): void => {
+    const wide = Array.from({ length: 64 }, () => listening() < 0.5);
+    const lay = Math.floor(listening() * 3);
+    let nested = 0;
+    const react = (): void => {
+      if (book.isDestroyed()) return;
+      // Its answer for a page is always the same, so it has nothing to go on about.
+      if (nested > 20) {
+        if (wrong.length === 0) wrong.push(`${name} goes back and forth`);
+        return;
+      }
+      nested++;
+      const yes = wide[book.getCurrentPageIndex()] === true;
+      const before = book.getOrientation();
+      if (lay === 0) book.updateSettings({ width: yes ? 260 : 200 });
+      else if (lay === 1) book.updateSettings({ readingDirection: yes ? 'rtl' : 'ltr' });
+      else {
+        widths.set(host, yes ? 500 : 390);
+        book.update();
+      }
+      tally('answer of a listener');
+      if (!book.isDestroyed() && book.getOrientation() !== before) {
+        tally('orientation changed by a listener');
+      }
+      nested--;
+    };
+    for (const event of ['flip', 'changeState', 'changeOrientation', 'pagesChanged'] as const) {
+      if (listening() < 0.5) book.on(event, react);
+    }
+  };
+  const books = [0, 1].map((which) => {
     const host = document.createElement('div');
     host.className = 'wild-host';
     widths.set(host, chance(0.5) ? 500 : 390);
@@ -170,6 +203,7 @@ function wrongWith(seed: number): string | null {
       readingDirection: chance(0.3) ? 'rtl' : 'ltr',
     });
     book.loadFromHTML(fresh(2 + below(7)));
+    if (listens) listen(book, host, `book ${which}`);
     return book;
   }) as [PageFlip, PageFlip];
 
@@ -462,4 +496,17 @@ test('a book at rest shows the pages it says, whatever its pages do', () => {
   }
   const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
   expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
+}, 60_000);
+
+test('and whatever its host does when it hears of it', () => {
+  const failed: string[] = [];
+  did.clear();
+  for (let seed = FIRST; seed < FIRST + SEEDS / 2; seed++) {
+    const wrong = wrongWith(seed, true);
+    if (wrong !== null) failed.push(wrong);
+  }
+  expect(`${failed.length}\n${failed.slice(0, 5).join('\n')}`).toBe('0\n');
+  if (SEEDS < 2000) return;
+  expect(did.get('answer of a listener')).toBeGreaterThan(3300);
+  expect(did.get('orientation changed by a listener')).toBeGreaterThan(230);
 }, 60_000);

@@ -23,6 +23,7 @@ import {
   SEED_OPENING_INDEX,
   SET_ORIENTATION_STYLE,
   SET_SPREAD_INDEX,
+  WITHOUT_TARGET,
 } from './internal';
 import type { PageCollection } from './Collection/PageCollection';
 import { HTMLPageCollection } from './Collection/HTMLPageCollection';
@@ -333,7 +334,9 @@ export class PageFlip extends EventObject {
     eventName: K,
     data: FlipbookEventMap[K],
   ): void {
-    this.trigger(eventName, this, data);
+    const listeners = (): void => void this.trigger(eventName, this, data);
+    if (this.pages) this.pages[WITHOUT_TARGET](listeners);
+    else listeners();
   }
 
   /**
@@ -921,6 +924,10 @@ export class PageFlip extends EventObject {
         // exists either way.
         this.loadingPages = pages;
         pages.load();
+        if (this.superseded(generation)) return;
+        // A page that changed the layout meanwhile has the outgoing book tell of it,
+        // and that listener may have turned it.
+        this.abandonInFlightTurn();
         if (this.superseded(generation)) return;
         this.loadingPages = null;
 

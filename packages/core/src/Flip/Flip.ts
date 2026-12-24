@@ -668,7 +668,7 @@ export class Flip {
    * in "`page` without `onPageChange` is a genuinely locked book".
    */
   public flipToPage(page: number, corner: FlipCorner): boolean {
-    const collection = this.app[GET_COLLECTION]();
+    const load = this.app[LOAD_GENERATION];
 
     // Finish any turn already in flight *before* reading the index. Policy:
     // finish-then-restart. A second `flipToPage` used to read the phantom index
@@ -688,8 +688,11 @@ export class Flip {
     // phantom index below is computed against a spread the nested turn has
     // already left, `runFlip` refuses, and the caller gets a spurious
     // `FLIP_SETUP` throw for a book that is working correctly.
-    if (!this.finishOutgoingTurn()) return false;
+    //
+    // The same if it let other pages be loaded: `page` was one of the old ones.
+    if (!this.finishOutgoingTurn() || this.app[LOAD_GENERATION] !== load) return false;
 
+    const collection = this.app[GET_COLLECTION]();
     const current = collection.getCurrentSpreadIndex();
     const next = collection.getSpreadIndexByPage(page);
 
