@@ -17,7 +17,7 @@ Node matches CI. This is separate from what the **published** packages need:
 Node 26 and then loads the packed packages on exactly Node 22.18.0 (Node ESM,
 CJS and a `tsc` consumer), so that floor is exercised, not just declared.
 
-Package manager is **pnpm 12.29.0** (see `packageManager` in the root
+Package manager is **pnpm 12.30.1** (see `packageManager` in the root
 `package.json`; any pnpm on your PATH switches to it). pnpm settings live only
 in `pnpm-workspace.yaml`. It refuses versions published less than a day ago
 (`minimumReleaseAge`), so a just-released dependency cannot be added until it

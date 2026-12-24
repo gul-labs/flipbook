@@ -318,7 +318,7 @@ Upstream import points are tagged: `upstream-page-flip-2.0.7`, `upstream-react-p
 ## Commands
 
 ```bash
-pnpm install            # pnpm 12.29.0; develop on Node 26 (.nvmrc); published engines >=22.18.0
+pnpm install            # pnpm 12.30.1; develop on Node 26 (.nvmrc); published engines >=22.18.0
 pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
@@ -503,8 +503,8 @@ tears the book down mid-animation.
   for the policy: dead code always goes, working code never goes to buy bytes,
   and a correctness fix may spend the headroom **and say so**.
 - **Dependency holds live in `docs/DEPENDENCIES.md`**, each with its reason,
-  evidence and what lifts it; recheck them at every refresh. As of 2026-12-18:
-  TypeScript stays on 6.0.3 because typescript-eslint (8.76.0) supports only
+  evidence and what lifts it; recheck them at every refresh. As of 2026-12-23:
+  TypeScript stays on 6.0.3 because typescript-eslint (8.77.0) supports only
   `<6.1.0` and aborts on TS 7 ("does not support TS 7.0", probed); `pnpm
 preflight` enforces the peer range, so do not bump TypeScript past it.
   ESLint is on 10 although eslint-plugin-react and eslint-plugin-jsx-a11y have
@@ -512,15 +512,14 @@ preflight` enforces the peer range, so do not bump TypeScript past it.
   `pnpm lint:canary` proves every plugin still reports. Keep
   `settings.react.version` explicit in `eslint.config.mjs`; `'detect'` crashes
   under ESLint 10.
-- **pnpm 12.29.0** (`packageManager`), with settings only in
+- **pnpm 12.30.1** (`packageManager`), with settings only in
   `pnpm-workspace.yaml`. `minimumReleaseAge: 1440` is explicit, so it is strict:
   nothing published in the last 24 hours can enter the lockfile, and a
   just-released dependency has to wait. The lockfile has two YAML documents
   (the first locks pnpm itself); `scripts/audit.mjs` handles both.
 - **Publishing uses npm trusted publishing (OIDC), with no token.** Each
-  package needs a trusted publisher configured on npmjs.com first, which
-  `RELEASING.md` records as not yet confirmed; a published version must carry
-  provenance, and the Release workflow checks that after publishing.
+  package needs a trusted publisher configured on npmjs.com; both have one
+  (evidence in `RELEASING.md`). A published version must carry provenance, and the Release workflow checks that after publishing.
 
 ## Deferred design work
 
