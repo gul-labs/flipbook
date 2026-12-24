@@ -265,8 +265,10 @@ export class Flip {
       // Unless a page's own code has begun or ended a turn meanwhile, here or
       // while the copy is removed: then it is not this call's to tear down.
       if (droppingFold && this.turnGeneration === outgoing) {
+        // Over, also for a call that is still making the copy for it.
+        const dropped = (this.turnGeneration += 1);
         this.render.cancelAnimation();
-        if (this.turnGeneration === outgoing) this.setState(FlippingState.READ);
+        if (this.turnGeneration === dropped) this.setState(FlippingState.READ);
       }
       return false;
     }

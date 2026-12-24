@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { addClass, detach, engineDiv, isElement, nodeOf } from '../dom';
+import { addClass, detach, engineBlock, engineDiv, isElement, nodeOf } from '../dom';
 import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
 import { finishAll } from '../Event/EventObject';
@@ -238,7 +238,7 @@ export class UI {
     this.observeResize();
 
     // Second wrapper to HTML page
-    this.distElement = engineDiv('block');
+    this.distElement = engineBlock();
     this.wrapper.append(this.distElement);
 
     this.adoptAll(items);
@@ -529,14 +529,14 @@ export class UI {
   }
 
   /**
-   * Move a leaf into the block, before `next`, remembering that we were the one
+   * Move a leaf into the block, after `previous`, remembering that we were the one
    * who moved it and what it looked like beforehand.
    *
    * The snapshot has to be taken HERE, before the leaf is ever drawn: `draw()`
    * overwrites engine style on the first frame, so anything captured later is
    * the engine's own styling, not the consumer's.
    */
-  private adopt(item: HTMLElement, next: ChildNode | null): void {
+  private adopt(item: HTMLElement, previous: HTMLElement | undefined): void {
     if (!this.adopted.has(item)) {
       // Handed over from another UI: a second `loadFromHTML` with the same
       // pages builds this one while the old one still holds them. A snapshot
@@ -551,22 +551,28 @@ export class UI {
 
       this.adopted.set(
         item,
-        inherited ?? {
-          cssText: item.style.cssText,
-          preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
-            item.classList.contains(name),
-          ),
-          // Captured HERE for the same reason the inline style is: after
-          // the move below the node's neighbours are the engine's, not the
-          // consumer's, and the original position is unrecoverable.
-          order: adoptions++,
-          parent: nodeOf(item, 'parentNode'),
-          nextSibling: nodeOf(item, 'nextSibling'),
-        },
+        // Of its own also when inherited, for the reason given in `updateItems`.
+        inherited
+          ? { ...inherited }
+          : {
+              cssText: item.style.cssText,
+              preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
+                item.classList.contains(name),
+              ),
+              // Captured HERE for the same reason the inline style is: after
+              // the move below the node's neighbours are the engine's, not the
+              // consumer's, and the original position is unrecoverable.
+              order: adoptions++,
+              parent: nodeOf(item, 'parentNode'),
+              nextSibling: nodeOf(item, 'nextSibling'),
+            },
       );
     }
 
-    this.distElement.insertBefore(item, next);
+    // Found only now: undressing the leaf can run its own code, which moves others.
+    const dist = this.distElement;
+    const behind = previous !== undefined && nodeOf(previous, 'parentNode') === dist;
+    dist.insertBefore(item, behind ? nodeOf(previous, 'nextSibling') : dist.firstChild);
   }
 
   /**
@@ -595,7 +601,7 @@ export class UI {
       const previous = placed[placed.length - 1];
 
       if (!inBlock(item)) {
-        this.adopt(item, previous ? after(previous) : dist.firstChild);
+        this.adopt(item, previous);
       } else if (
         previous &&
         'moveBefore' in dist &&

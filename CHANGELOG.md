@@ -38,7 +38,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **73.22 kB raw / 18.75 kB brotli / 21.14 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.6 kB raw and 1.57 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
+- The HTML engine is **73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.81 kB raw, 1.69 kB brotli and 1.98 kB gzip; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
 
 ## 3.2.3
 

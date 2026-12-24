@@ -13,7 +13,7 @@ import { PageDensity, PageOrientation } from '../Page/Page';
 import type { FlipSetting } from '../Settings';
 import { SizeMode } from '../Settings';
 import { convertPageToGlobal, foldPolygon } from '../geometry';
-import { engineDiv, nodeOf, removeClass } from '../dom';
+import { engineDiv, isBlock, nodeOf, removeClass } from '../dom';
 import { PageFlipError } from '../errors';
 import { shouldDrawBottomPage } from './bottomPage';
 
@@ -154,7 +154,7 @@ export class Render {
    * so a sweep still works after `PageFlip.clear()` destroys the collection
    * (that path empties the collection BEFORE `releasePages` → `cancelAnimation`).
    */
-  private lastShown: Set<Page> = new Set();
+  private readonly lastShown: Set<Page> = new Set();
 
   /**
    * The **geometric side** the current fold lives on, not the semantic turn
@@ -1077,7 +1077,7 @@ export class Render {
    */
   public releasePages(): void {
     // Swept with the rest, by `cancelAnimation`.
-    this.lastShown = this.collectShownSet();
+    this.collectShownSet();
     this.leftPage = null;
     this.rightPage = null;
     this.cancelAnimation();
@@ -1619,10 +1619,11 @@ export class Render {
    * the live collection — a steady-state `drawFrame` must not touch `getPages`.
    */
   private clear(): void {
-    const current = this.collectWorkingSet();
-
     for (const page of this.lastShown) {
-      if (current.has(page)) continue;
+      // Asked anew each time: hiding a page can run its own code, and that may load
+      // other pages or turn the book.
+      if (this.collectWorkingSet().has(page)) continue;
+      this.lastShown.delete(page);
 
       // Hide by REMOVING the shown class, not by writing `display:none`
       // inline — and certainly not by wiping cssText, which took the
@@ -1648,7 +1649,7 @@ export class Render {
       }
     }
 
-    this.lastShown = current;
+    this.collectShownSet();
   }
 
   /**
@@ -1658,8 +1659,16 @@ export class Render {
   private hide(page: Page): void {
     const element = page.getElement();
     const parent = nodeOf(element, 'parentElement');
-    const taken = parent !== this.element && parent?.classList.contains('stf__block') === true;
-    if (!taken) removeClass(element, '--shown');
+    if (parent === this.element || !isBlock(parent)) removeClass(element, '--shown');
+  }
+
+  /**
+   * On record before the class is written, and by the page itself: drawing one can
+   * run its own code, which may turn the book or load other pages, and the drawing
+   * then goes on. Whatever has `--shown` is here for the next frame to hide.
+   */
+  public recordShown(page: Page): void {
+    this.lastShown.add(page);
   }
 
   /**
@@ -1669,15 +1678,12 @@ export class Render {
    * Not per-frame.
    *
    * Hiding a page can run its own code. If that loads other pages, the newer sweep
-   * takes the pages still to do from `lastShown`, and this one is over: the page
-   * it would hide next may be on screen again.
+   * takes the pages still to do out of `lastShown`, and this one leaves them: they
+   * may be on screen again.
    */
   private sweepShownSet(victims = this.collectShownSet()): void {
-    this.lastShown = victims;
-
     for (const page of victims) {
-      if (this.lastShown !== victims) return;
-      victims.delete(page);
+      if (!this.lastShown.delete(page)) continue;
       this.hide(page);
       const owner = page.getCopyOwner();
       if (owner !== null) {
@@ -1709,22 +1715,14 @@ export class Render {
     ] as const) {
       const page = this[slot];
       if (page === null) continue;
-      this.lastShown.add(page);
       page.simpleDraw(side);
     }
   }
 
-  /** The pages {@link sweepShownSet} has to clean. */
-  private collectShownSet(): Set<Page> {
-    const victims = new Set(this.lastShown);
-    for (const page of [this.leftPage, this.rightPage, this.flippingPage, this.bottomPage]) {
-      if (page === null) continue;
-      victims.add(page);
-      const owner = page.getCopyOwner();
-      if (owner !== null) victims.add(owner);
-    }
-
-    return victims;
+  /** Put the pages of this frame on record with the rest, and return them all. */
+  private collectShownSet(): Page[] {
+    for (const page of this.collectWorkingSet()) this.lastShown.add(page);
+    return Array.from(this.lastShown);
   }
 }
 

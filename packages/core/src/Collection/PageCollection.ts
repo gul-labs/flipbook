@@ -521,6 +521,9 @@ export class PageCollection {
     }
   }
 
+  /** How many times a spread has been shown. */
+  private shows = 0;
+
   /**
    * Show current spread
    */
@@ -528,10 +531,11 @@ export class PageCollection {
     const spreadIndex = this.currentSpreadIndex;
     const spread = at(this.getSpread(), spreadIndex);
     // The class a page gets below can run its own code. If that loaded other
-    // pages, this collection is empty; if it turned the book, that turn has shown
-    // and announced a later spread. Either way the rest of this one is stale.
-    const overtaken = (): boolean =>
-      this.pages.length === 0 || this.currentSpreadIndex !== spreadIndex;
+    // pages, this collection is empty; if it turned the book, or changed its
+    // orientation, a later spread has been shown and announced, maybe with the same
+    // index. Either way the rest of this one is stale.
+    const show = (this.shows += 1);
+    const overtaken = (): boolean => this.pages.length === 0 || this.shows !== show;
     // Named for what it IS — the spread HEAD, the page read first — not for
     // where it lands. It is the left leaf only in a left-bound book; under
     // `rtl` the same index is the RIGHT leaf, and a side-shaped name would

@@ -892,6 +892,97 @@ test.each(['destroy', 'clear', 'update'])('a page handed back by %s is not --sho
   expect(pages.slice(0, 2).map((page) => page.className)).toEqual(['', 'mine']);
 });
 
+describe('a container of the host that the pages go back to', () => {
+  const contained = (count: number): { box: HTMLElement; pages: HTMLElement[]; book: PageFlip } => {
+    const { book } = stage(false, false, false);
+    const box = document.createElement('section');
+    box.className = 'stf__block';
+    document.body.append(box);
+    const pages = live('own', count);
+    box.append(...pages);
+    return { box, pages, book };
+  };
+
+  test('is not asked for its classes', () => {
+    const { box, pages, book } = contained(4);
+    const heard: string[] = [];
+    book.on('turnRejected', (e) => heard.push(e.data.reason));
+    book.loadFromHTML(pages);
+    settle();
+    Object.defineProperty(box, 'classList', {
+      get: () => {
+        throw new TypeError('own classList');
+      },
+    });
+    book.destroy();
+    expect(pages.map((page) => page.className)).toEqual(['', '', '', '']);
+    // `destroy()` got as far as its last step.
+    book.flipNext();
+    expect(heard).toEqual([]);
+  });
+
+  test('is not taken for another book', () => {
+    const { pages, book } = contained(4);
+    for (const page of pages) page.className = 'stf__item --shown';
+    book.loadFromHTML(pages);
+    settle();
+    book.destroy();
+    expect(pages.slice(0, 2).map((page) => page.className)).toEqual(['stf__item', 'stf__item']);
+  });
+});
+
+test('the right page is not hidden again when the left one repeats the update', () => {
+  const s = stage(false, false, false);
+  s.book.loadFromHTML(live('x', 4));
+  settle();
+  const pages = live('a', 4);
+  const [left, right] = pages as [HTMLElement, HTMLElement];
+  let repeated = false;
+  let hidden = 0;
+  let was = false;
+  onCallback = (label) => {
+    if (label === 'a0 style' && left.style.width !== '' && !repeated) {
+      repeated = true;
+      s.book.updateFromHtml(pages);
+      was = right.classList.contains('--shown');
+      hidden = 0;
+    }
+    if (label !== 'a1 class') return;
+    const is = right.classList.contains('--shown');
+    if (was && !is) hidden++;
+    was = is;
+  };
+  s.book.updateFromHtml(pages);
+  settle();
+  expect([repeated, was, hidden]).toEqual([true, true, 0]);
+  expect(faults(s, pages)).toEqual([]);
+});
+
+test.each([
+  ['landscape', false],
+  ['portrait', true],
+])('pages an update shows from inside a frame are on record: %s', (_name, usePortrait) => {
+  for (const next of [(): HTMLElement[] => plain(6), (s: Stage) => s.pages.slice(1)]) {
+    const s = stage(false, usePortrait, false);
+    s.book.loadFromHTML(s.pages);
+    settle();
+    let pages: HTMLElement[] = [];
+    s.book.turnToPage(2);
+    onCallback = (label) => {
+      if (label !== 'old0 class' || s.pages[0]?.classList.contains('--shown')) return;
+      onCallback = null;
+      pages = next(s);
+      s.book.updateFromHtml(pages);
+      s.book.turnToPage(0);
+    };
+    settle();
+    s.book.update();
+    settle();
+    expect(pages.length).toBeGreaterThan(0);
+    expect(faults(s, pages)).toEqual([]);
+  }
+});
+
 describe('an update from a page that an update hides', () => {
   const opened = (): Stage => {
     const s = stage(false, false, false);

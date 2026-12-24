@@ -15,6 +15,20 @@ export function engineDiv(name: string): HTMLElement {
   return div;
 }
 
+/** The box each book keeps its pages in, wherever the book is. */
+const blocks = new WeakSet<Element>();
+
+export function engineBlock(): HTMLElement {
+  const block = engineDiv('block');
+  blocks.add(block);
+  return block;
+}
+
+/** Known by identity: a host may have a class of the same name on its own element. */
+export function isBlock(element: Element | null): boolean {
+  return element !== null && blocks.has(element);
+}
+
 /**
  * `instanceof Element` for any document. Each iframe has its own classes, so for
  * a book inside one, driven from outside, `instanceof` is always false.

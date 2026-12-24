@@ -273,14 +273,16 @@ export class Page {
 
       // Every write above can run the page's own code. If that turned the book, the
       // newer turn has made its copy already.
-      if (this.getTemporaryCopy()) detach(copied);
-      else {
-        this.copiedElement = copied;
-        this.temporaryCopy = copy;
+      const newer = this.getTemporaryCopy();
+      if (newer) {
+        detach(copied);
+        return newer;
       }
+      this.copiedElement = copied;
+      this.temporaryCopy = copy;
     }
 
-    return this.temporaryCopy as Page;
+    return this.temporaryCopy;
   }
 
   public getTemporaryCopy(): Page | null {
@@ -351,7 +353,7 @@ export class Page {
     // draw paths agree, which is what made this asymmetry survivable.
     const commonStyle = `position:absolute;${zIndexStyle}left:0;top:0;width:${pageWidth}px;height:${pageHeight}px;${this.isTemporaryCopy ? 'pointer-events:none;' : ''}`;
 
-    addClass(this.element, '--shown');
+    this.show();
 
     if (density === PageDensity.HARD) {
       this.drawHard(commonStyle);
@@ -443,7 +445,7 @@ export class Page {
     const y = rect.top;
 
     addClass(this.element, '--simple');
-    addClass(this.element, '--shown');
+    this.show();
     // Static pages are opaque too: a transparent leaf lets the page under
     // the fold read through at the start / end of a turn.
     this.applyEngineStyle(
@@ -707,6 +709,12 @@ export class Page {
   public dispose(): void {
     this.element = engineDiv('item');
     this.hideTemporaryCopy();
+  }
+
+  /** Not once {@link dispose} has run: the element is no longer this page's. */
+  private show(): void {
+    if (this.element === this.leaf) this.render.recordShown(this);
+    addClass(this.element, '--shown');
   }
 }
 

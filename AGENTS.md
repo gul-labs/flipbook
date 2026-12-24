@@ -96,7 +96,7 @@ does.
 
   What the numbers actually are: the spec (§5) says **≤ 35 kB minified** and
   that target is **retired** (upstream itself is 44 kB). The packed HTML engine
-  ceilings are **73.6 kB raw / 18.9 kB brotli / 21.25 kB gzip** (2026-12-24,
+  ceilings are **74.1 kB raw / 19.05 kB brotli / 21.45 kB gzip** (2026-12-24,
   owner-approved for the 3.2.4 defect fixes), set with headroom for a real
   feature rather than pinned to wherever the code happened to sit. Closing the
   35 kB number would mean removing features (RTL, a11y, the index and null
@@ -323,7 +323,7 @@ pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
 pnpm lint               # eslint flat config, repo-wide
-pnpm size               # size-limit on the packed html engine (73.6 kB raw / 18.9 kB brotli / 21.25 kB gzip)
+pnpm size               # size-limit on the packed html engine (74.1 kB raw / 19.05 kB brotli / 21.45 kB gzip)
 pnpm lint:canary        # proves each ESLint plugin still reports (part of quality:ci)
 node ./scripts/check-isolated-types.mjs   # pnpm-isolated consumer type fixture
 ```
@@ -487,8 +487,8 @@ tears the book down mid-animation.
 ## Known gaps in the current state
 
 - **Bundle size.** The packed HTML engine after the 2026-12-23 defect fixes
-  (3.2.4) is **73.22 kB raw / 18.75 kB brotli / 21.14 kB gzip** (size-limit)
-  against owner-approved ceilings of **73.6 / 18.9 / 21.25 kB** (2026-12-24). In
+  (3.2.4) is **73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip** (size-limit)
+  against owner-approved ceilings of **74.1 / 19.05 / 21.45 kB** (2026-12-24). In
   3.2.3 it was 67.54 / 17.16 / 19.26 against 68 / 17.2 / 19.4. On
   2026-09-28 it was 68.329 / 16.712 / 18.937 against 69 / 16.8 / 19.0. The
   2026-09-27 snapshot measured 67.058 / 16.339 / 18.493 against 68 / 16.5 /
