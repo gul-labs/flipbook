@@ -881,15 +881,10 @@ describe('a page that goes from one book to another', () => {
     b.destroy();
   });
 
-  describe.each(['the same copy', 'another copy'])('of %s of the engine', (engine) => {
-    /** A book with the pages of a section, and one of the other copy that has none. */
-    const pair = async (count: number) => {
-      let Engine = PageFlip;
-      if (engine === 'another copy') {
-        vi.resetModules();
-        ({ PageFlip: Engine } = await import('@gullabs/flipbook-core'));
-        expect(Engine).not.toBe(PageFlip);
-      }
+  // One copy of the engine: docs/KNOWN-LIMITATIONS.md has why not two.
+  describe('from a section', () => {
+    /** A book for the pages of a section, and another. */
+    const pair = (count: number) => {
       const { book: a } = stage(false, false, false);
       const section = document.createElement('section');
       const pages = live('a', count);
@@ -897,7 +892,7 @@ describe('a page that goes from one book to another', () => {
       pages[1]?.append(field);
       section.append(...pages);
       document.body.append(section);
-      return { a, b: beside(Engine), section, pages, field };
+      return { a, b: beside(), section, pages, field };
     };
     const names = (parent: Element): string[] =>
       Array.from(parent.children, (page) => (page as HTMLElement).dataset['name'] ?? '').filter(
@@ -918,8 +913,8 @@ describe('a page that goes from one book to another', () => {
         ),
       ),
     );
-    test.each(cases)('all taken at a %s, by %s, from %s', async (give, take, when) => {
-      const { a, b, section, pages, field } = await pair(4);
+    test.each(cases)('all taken at a %s, by %s, from %s', (give, take, when) => {
+      const { a, b, section, pages, field } = pair(4);
       a.loadFromHTML(pages);
       b.loadFromHTML(live('b', 2));
       settle();
@@ -941,8 +936,8 @@ describe('a page that goes from one book to another', () => {
       expect(pages.map((page) => page.className + page.style.cssText).join('')).toBe('');
     });
 
-    test('go back in the order they were in', async () => {
-      const { a, b, section, pages } = await pair(6);
+    test('go back in the order they were in', () => {
+      const { a, b, section, pages } = pair(6);
       const caption = document.createElement('p');
       caption.dataset['name'] = 'caption';
       section.append(caption);
@@ -1114,8 +1109,14 @@ describe('a container of the host that the pages go back to', () => {
     expect(heard).toEqual([]);
   });
 
-  test('is not taken for the book it used to be the box of', () => {
-    const { book: before } = contained(1);
+  test.each(['this', 'another'])('is not taken for a book of %s copy that it was', async (copy) => {
+    let Engine = PageFlip;
+    if (copy === 'another') {
+      vi.resetModules();
+      ({ PageFlip: Engine } = await import('@gullabs/flipbook-core'));
+      expect(Engine).not.toBe(PageFlip);
+    }
+    const before = new Engine(document.createElement('div'), { width: 200, height: 300 });
     before.loadFromHTML(live('x', 2));
     settle();
     const box = before.getBlockElement();
@@ -1234,25 +1235,80 @@ const jumps = [
   [390, 500, false, 3, [2, 3]],
   [390, 500, true, 2, [1, 2]],
 ] as const;
-test.each(jumps)(
-  'a resize from %i to %i on a jump, hard covers %s, shows page %i',
-  (from, to, hardCovers, page, spread) => {
-    const { s, resize } = sized(from, live('a', 6), hardCovers);
-    const flips: number[] = [];
-    s.book.on('flip', (e) => flips.push(e.data.page));
-    once(`a${page} class`, () => {
-      resize(to);
-      s.book.update();
-    });
-    s.book.turnToPage(page);
-    expect(onCallback).toBeNull();
-    settle();
-    expect(s.book.getOrientation()).toBe(to === 500 ? 'landscape' : 'portrait');
-    expect(s.book.getVisiblePages()).toEqual(spread);
-    expect(flips).toEqual([spread[0]]);
-    expect(faults(s, s.pages)).toEqual([]);
+const relayouts: Record<string, (book: PageFlip, resize: () => void) => void> = {
+  'a resize': (book, resize) => {
+    resize();
+    book.update();
   },
-);
+  'an update and a resize': (book, resize) => {
+    book.update();
+    resize();
+    book.update();
+  },
+  'another reading direction and a resize': (book, resize) => {
+    book.updateSettings({ readingDirection: 'rtl' });
+    resize();
+    book.update();
+  },
+};
+describe.each(Object.keys(relayouts))('%s on a jump', (by) => {
+  test.each(jumps)(
+    'from %i to %i, hard covers %s, shows page %i',
+    (from, to, hardCovers, page, spread) => {
+      const { s, resize } = sized(from, live('a', 6), hardCovers);
+      const flips: number[] = [];
+      s.book.on('flip', (e) => flips.push(e.data.page));
+      once(`a${page} class`, () => relayouts[by]?.(s.book, () => resize(to)));
+      s.book.turnToPage(page);
+      expect(onCallback).toBeNull();
+      settle();
+      expect(s.book.getOrientation()).toBe(to === 500 ? 'landscape' : 'portrait');
+      expect(s.book.getVisiblePages()).toEqual(spread);
+      expect(flips[flips.length - 1]).toBe(spread[0]);
+      expect(faults(s, s.pages)).toEqual([]);
+      // And it is over: the next resize is about the page the book is on.
+      const next = s.book.getPageCount() - 1;
+      s.book.turnToPage(0);
+      expect(s.book.flipToPage(next)).toBe(true);
+      settle();
+      const head = s.book.getCurrentPageIndex();
+      resize(from);
+      s.book.update();
+      settle();
+      expect(s.book.getVisiblePages()).toContain(head);
+    },
+  );
+});
+
+test('a resize after a jump is over goes by the page the book reports', () => {
+  const { s, resize } = sized(500, live('a', 6));
+  s.book.turnToPage(3);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(2);
+  resize(390);
+  s.book.update();
+  settle();
+  expect(s.book.getVisiblePages()).toEqual([2]);
+});
+
+test.each([
+  ['flipNext', 'a4', 4],
+  ['flipPrev', 'a0', 0],
+] as const)('a resize as %s shows its page at once keeps the turn', (turn, name, page) => {
+  const { s, resize } = sized(500, live('a', 6));
+  s.book.turnToPage(2);
+  s.book.updateSettings({ flippingTime: 0 });
+  settle();
+  once(`${name} class`, () => {
+    resize(390);
+    s.book.update();
+  });
+  expect(s.book[turn]()).toBe(true);
+  expect(onCallback).toBeNull();
+  settle();
+  expect(s.book.getVisiblePages()).toEqual([page]);
+  expect(faults(s, s.pages)).toEqual([]);
+});
 
 const nested = ['a resize', 'another reading direction'] as const;
 describe.each(nested)('%s from the class a page gets as it is shown', (by) => {

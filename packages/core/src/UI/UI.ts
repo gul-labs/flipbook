@@ -93,30 +93,11 @@ type HostRecord = {
  */
 const hosts = new WeakMap<HTMLElement, HostRecord>();
 
-/** Which UI has which leaf, and what it needs of one that is another copy's. */
-type Adoptions = {
-  /** The UI that adopted a leaf last. Read by {@link UI.adopt} on a handover. */
-  owners: WeakMap<HTMLElement, UI>;
-  /** Counts first adoptions. See {@link AdoptedLeaf.order}. */
-  count: number;
-};
+/** The UI that adopted a leaf last. Read by {@link UI.adopt} on a handover. */
+const leafOwner = new WeakMap<HTMLElement, UI>();
 
-/**
- * One record for every copy of the engine in the window (one from `import`, one
- * from `require`), or a copy could not tell that another has taken a page.
- *
- * The number is the version of what one copy uses of another's: `Adoptions`,
- * `AdoptedLeaf`, `UI.adopted` and `UI.undress`. Raise it when any of them changes, and
- * a copy with another number is ignored rather than misread. Made at the first
- * adoption: importing the engine changes nothing.
- */
-const ADOPTIONS = Symbol.for('@gullabs/flipbook-core:adoptions/1');
-
-const adoptions = (): Adoptions =>
-  ((globalThis as Partial<Record<symbol, Adoptions>>)[ADOPTIONS] ??= {
-    owners: new WeakMap(),
-    count: 0,
-  });
+/** Counts first adoptions. See {@link AdoptedLeaf.order}. */
+let adoptions = 0;
 
 /**
  * Is the pointer on a scrollbar of the scroller under it?
@@ -551,7 +532,7 @@ export class UI {
 
     // Or the entry keeps this UI, and the whole engine behind it, alive for as
     // long as the consumer keeps the page.
-    adoptions().owners.delete(item);
+    leafOwner.delete(item);
     this.adopted.delete(item);
     return true;
   }
@@ -576,15 +557,14 @@ export class UI {
       // consumer's, so the old UI's record moves here instead. Moving it is
       // also what stops the old UI, on its way out, from taking the pages back
       // out of the new book.
-      const shared = adoptions();
-      const owner = shared.owners.get(item);
+      const owner = leafOwner.get(item);
       let inherited = owner?.adopted.get(item);
       if (owner && inherited && !owner.undress(item, inherited, superseded)) {
-        if (superseded() || shared.owners.has(item)) return;
+        if (superseded() || leafOwner.has(item)) return;
         // The old UI has handed it back meanwhile: it comes from the host now.
         inherited = undefined;
       }
-      shared.owners.set(item, this);
+      leafOwner.set(item, this);
 
       this.adopted.set(
         item,
@@ -599,7 +579,7 @@ export class UI {
               // Captured HERE for the same reason the inline style is: after
               // the move below the node's neighbours are the engine's, not the
               // consumer's, and the original position is unrecoverable.
-              order: shared.count++,
+              order: adoptions++,
               parent: nodeOf(item, 'parentNode'),
               nextSibling: nodeOf(item, 'nextSibling'),
             },

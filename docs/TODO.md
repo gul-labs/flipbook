@@ -17,7 +17,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | Section                  | May reopen locked surface?          |
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1, FB-D15, FB-D16, FB-D17       |
+| Known defects            | FB-D1, FB-D15 to FB-D19             |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -125,6 +125,22 @@ Each was reproduced with an executed probe. The open ones need a design decision
       six still counts six with one in the block, `turnToPage(3)` lands on a page
       that is not in the document, and `flipNext()` returns `false`. An error of
       the caller, and the same in spirit in 3.2.3. (2026-12-24)
+- [ ] **FB-D18 Pages handed over between two copies of the engine.** From a book of
+      one copy to a book of another (two bundles, or CJS beside ESM), from inside a
+      callback, pages can be lost or restored out of order. Which book has a page is
+      recorded per copy (`packages/core/src/UI/UI.ts:97`, `leafOwner`), so neither
+      copy can tell that the other took it. The same in 3.2.3. One record shared by
+      all copies was tried and taken out again: a book that was handed some of the
+      pages, and gave them back first, put them after the rest. See
+      [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#two-copies-of-the-engine-on-one-page).
+      (2026-12-24)
+- [ ] **FB-D19 The same order fault within one copy.** While a book is being cleared
+      or destroyed, a page's callback gives some of its pages to another book, and
+      that one gives them back before the first is done: they come after the pages
+      and any other markup that followed them. Neither the recorded sibling nor the
+      page restored before is back in place yet
+      (`packages/core/src/UI/UI.ts:487`, `restorePosition`). The same in 3.2.3.
+      (2026-12-24)
 
 ---
 

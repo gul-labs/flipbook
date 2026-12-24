@@ -73,6 +73,18 @@ out of the book first: `updateFromHtml([])`, then `updateFromHtml(pages)`, then
 `turnToPage` to the page the reader was on. In the React binding React orders the
 pages.
 
+### Two copies of the engine on one page
+
+Pages handed from a book of one copy of the engine to a book of another copy (two
+bundles, or CJS beside ESM) from inside a callback can be lost or restored out of
+order. The same in 3.2.3. A page that is on screen in a book of another copy is not
+hidden.
+
+**Why:** which book has a page is recorded per copy
+(`packages/core/src/UI/UI.ts:97`).
+
+**What to do:** use one copy of the engine per page.
+
 ### Mid-fold paint residue
 
 Resting redraw is **0** style writes. Mid-fold soft landscape still pays ~**44**
