@@ -82,20 +82,23 @@ Each was reproduced with an executed probe. The open ones need a design decision
       that second turn passes a blank page until the book rests. Closing it
       needs a core method that replaces one page's element without a reload
       (an API addition, owner decision). Until then use a radius of 2 or more,
-      or a host element around the component.
+      or a host element around the component. A press held still for
+      more than a second while the lazy window moves is dropped, as in 3.2.3.
 - [x] **FB-D9 A load started by a page's own `connectedCallback`** (or
-      `disconnectedCallback`) while the engine adopts pages: the newest load
-      wins and the older one stops. (2026-12-23)
+      `disconnectedCallback`) while the engine adopts pages or hands them back:
+      the newest load wins and the older one stops. Turns from there are refused.
+      (2026-12-23)
 - [x] **FB-D10 A React remount kept the old host size.** The newest `style`
       wins, also on unmount, `ref.destroy()`, `<Activity>` and when `autoSize`
       is turned off in the same render. (2026-12-23)
 - [x] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
       `loadFromHTML`** no longer throws. (2026-12-23)
 - [x] **FB-D12 A turn requested from the opening `onPageChange` showed for a
-      moment.** The ref methods refuse it again, with one `superseded`
-      rejection, as 3.2.2 did. (2026-12-23) Still open: a call on the engine
-      itself, `ref.pageFlip().flipNext()`, is not refused there; the binding
-      cannot reach core's turn barrier.
+      moment.** The ref methods refuse a turn that `page` would undo at once,
+      with one `superseded` rejection. Animated turns run as in 3.2.3.
+      (2026-12-23) Still open: an instant turn on the engine itself,
+      `ref.pageFlip().flipNext()`, is not refused there; the binding cannot
+      reach core's turn barrier.
 - [x] **FB-D13 A `PageFlipError` thrown by a listener during `flipNext` /
       `flipPrev`** reaches the caller. (2026-12-23)
 - [x] **FB-D14 A fast flick took its direction from the first move, not the

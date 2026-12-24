@@ -442,8 +442,11 @@ export class UI {
    *   `className` to the adoption-time value would silently discard those. So
    *   exactly the engine's own class names come off — minus any the leaf
    *   already had when it was adopted.
+   *
+   * @param generation - Stop when a newer load has begun: this UI is still the
+   *   book's, and the pages left in it are that load's to keep or drop.
    */
-  public clear(): void {
+  public clear(generation?: number): void {
     // Hand back only what we took, to WHERE we took it from. See `adopted`.
     //
     // Reverse order, and that is load-bearing: consecutive pages are each
@@ -460,12 +463,15 @@ export class UI {
     for (const [item, original] of Array.from(this.adopted).sort(
       ([, a], [, b]) => b.order - a.order,
     )) {
+      // Putting a page back runs its `connectedCallback`. One that loads other
+      // pages may take over some of the rest, and those stay in its book.
+      if (this.adopted.get(item) !== original) continue;
       this.undress(item);
+      this.adopted.delete(item);
       this.restorePosition(item, original, following);
       following = item;
+      if (generation !== undefined && this.app[LOAD_GENERATION] !== generation) return;
     }
-
-    this.adopted.clear();
   }
 
   /**

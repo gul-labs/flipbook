@@ -128,7 +128,7 @@ Verify and strike from [TODO.md](./TODO.md) when editing:
 
 ## 7. Bundle ceiling warning
 
-Measured packed HTML engine is **69.16 kB raw / 17.72 kB brotli / 19.93 kB gzip** (2026-12-23, size-limit, after the 3.2.4 defect fixes), against owner ceilings of **70 / 18 / 20.2 kB**. Additive work (tokens, gutter, `validateFlipOptions`, any core lazy, DOMMatrix) has only **~840 B raw / ~280 B brotli / ~270 B gzip headroom** under the current ceilings. Policy remains [AGENTS.md](../AGENTS.md) §2: correctness may spend headroom and must say so; vanity must not.
+Measured packed HTML engine is **69.77 kB raw / 17.88 kB brotli / 20.11 kB gzip** (2026-12-23, size-limit, after the 3.2.4 defect fixes), against owner ceilings of **70 / 18 / 20.2 kB**. Additive work (tokens, gutter, `validateFlipOptions`, any core lazy, DOMMatrix) has only **~230 B raw / ~120 B brotli / ~90 B gzip headroom** under the current ceilings. Policy remains [AGENTS.md](../AGENTS.md) §2: correctness may spend headroom and must say so; vanity must not.
 
 ---
 

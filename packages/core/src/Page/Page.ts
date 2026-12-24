@@ -682,41 +682,52 @@ export class Page {
 }
 
 /**
+ * The element of the clone that `source` became, or `undefined`.
+ *
+ * Down the tree, not by position in the whole page: a custom element may build
+ * its own content while it is cloned, and everything behind it would then be
+ * paired with a neighbour. Inside such an element nothing is.
+ */
+function copyOf(
+  source: Element,
+  original: HTMLElement,
+  clone: HTMLElement,
+): HTMLElement | undefined {
+  if (source === original) return clone;
+
+  const parent = source.parentElement;
+  if (!parent) return undefined;
+  const parentCopy = copyOf(parent, original, clone);
+  if (parentCopy?.childElementCount !== parent.childElementCount) return undefined;
+
+  const copy = parentCopy.children[Array.from(parent.children).indexOf(source)];
+  return copy?.localName === source.localName ? (copy as HTMLElement) : undefined;
+}
+
+/**
  * Bring over what `cloneNode` leaves behind: the choice in a `<select>`, and how
  * far the page and the scrollers in it are scrolled. (It does copy what was
  * typed into a field or ticked.)
  *
- * Pairs the two trees by document order, so it has to run before anything in
- * the clone is replaced. An element that is not in the document cannot scroll:
- * the returned function does that part, once the clone is.
+ * Has to run before anything in the clone is replaced. An element that is not in
+ * the document cannot scroll: the returned function does that part, once the
+ * clone is.
  */
 function copyLiveState(original: HTMLElement, clone: HTMLElement): () => void {
-  const all = (root: HTMLElement): HTMLElement[] => [
-    root,
-    ...root.querySelectorAll<HTMLElement>('*'),
-  ];
-  // Runs over every element of the page as the turn starts, so it does little
-  // for each, and looks at the clone only when there is something to bring over.
-  let copies: HTMLElement[] | undefined;
   const scrolled: Array<{ copy: HTMLElement; left: number; top: number }> = [];
 
-  all(original).forEach((source, i) => {
+  // Every element of the page, as the turn starts: do little for each, and look
+  // for the copy only when there is something to bring over.
+  for (const source of [original, ...original.querySelectorAll('*')]) {
     const { scrollLeft: left, scrollTop: top } = source;
     const isSelect = source.localName === 'select';
-    if (!left && !top && !isSelect) return;
+    if (!left && !top && !isSelect) continue;
 
-    const copy = (copies ??= all(clone))[i];
-    // A custom element may have built its copy differently. Show that as it is.
-    if (copy?.localName !== source.localName) return;
+    const copy = copyOf(source, original, clone);
+    if (!copy) continue;
 
-    if (left || top) {
-      // Not `smooth`, which would play the scroll during the turn. Set here, and
-      // not between two scrolls: each would then cost a layout of its own.
-      copy.style.scrollBehavior = 'auto';
-      scrolled.push({ copy, left, top });
-    }
-
-    if (isSelect) {
+    // A control the custom element made anew is not the one the reader set.
+    if (isSelect && copy.isEqualNode(source)) {
       const from = source as HTMLSelectElement;
       const to = copy as HTMLSelectElement;
       // The index can say "nothing chosen"; `multiple` needs the options too.
@@ -726,7 +737,14 @@ function copyLiveState(original: HTMLElement, clone: HTMLElement): () => void {
         if (option) option.selected = true;
       }
     }
-  });
+
+    if (left || top) {
+      // Not `smooth`, which would play the scroll during the turn. Set here, and
+      // not between two scrolls: each would then cost a layout of its own.
+      copy.style.scrollBehavior = 'auto';
+      scrolled.push({ copy, left, top });
+    }
+  }
 
   return () => {
     for (const { copy, left, top } of scrolled) {

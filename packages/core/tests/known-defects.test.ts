@@ -282,27 +282,161 @@ describe('FB-D9 a load made by a page as the engine adopts it', () => {
     expect({ page: book.getCurrentPageIndex(), flips }).toEqual({ page: 4, flips: [] });
   });
 
-  test('a turn started by a page as an update adopts it does not reach the new book', () => {
-    vi.useFakeTimers();
-    cleanups.push(() => vi.useRealTimers());
-    // The same pages: a turn needs its own still in the book.
-    const { book, pages } = makeBook({ pageCount: 6, flippingTime: 300 });
-    let started: boolean | undefined;
-    onConnect = () => {
-      started = book.flipNext();
-    };
-    book.updateFromHtml([...pages, document.createElement('loading-page')]);
-    expect(started).toBe(true);
-    expect({ state: book.getState(), moving: book.isAnimating() }).toEqual({
-      state: 'read',
-      moving: false,
+  /** Ways to make the custom element run its callbacks while pages move. */
+  const moves = {
+    'an update that adds the page': (book: PageFlip, pages: HTMLElement[]) => {
+      const loader = document.createElement('loading-page');
+      return () => {
+        book.updateFromHtml([...pages.slice(0, 3), loader, ...pages.slice(3)]);
+      };
+    },
+    'a load of other pages': (book: PageFlip) => () => {
+      book.loadFromHTML(withLoader(9, 3));
+    },
+    'a load that hands the page back': (book: PageFlip, pages: HTMLElement[]) => {
+      const loader = document.createElement('loading-page');
+      book.loadFromHTML([...pages, loader]);
+      book.turnToPage(4);
+      return () => {
+        book.loadFromHTML(makePages(9));
+      };
+    },
+  };
+  const turns: Record<string, (book: PageFlip) => unknown> = {
+    flipNext: (book) => book.flipNext(),
+    flipPrev: (book) => book.flipPrev(),
+    flipToPage: (book) => book.flipToPage(6),
+    turnToPage: (book) => {
+      book.turnToPage(3);
+      return false;
+    },
+    turnToNextPage: (book) => book.turnToNextPage(),
+    drag: (book) => {
+      book.startUserTouch({ x: 370, y: 200 });
+      book.userMove({ x: 300, y: 200 }, true);
+      return book.getState() !== FlippingState.READ;
+    },
+  };
+
+  for (const [moving, prepare] of Object.entries(moves)) {
+    for (const [name, turn] of Object.entries(turns)) {
+      test(`${name} from a page during ${moving} is refused, and no listener sees an empty book`, () => {
+        const { book, pages } = makeBook({ pageCount: 8, flippingTime: 300 });
+        book.turnToPage(4);
+        const move = prepare(book, pages);
+        const counts: number[] = [];
+        const rejected: string[] = [];
+        for (const event of ['changeState', 'flip', 'loaded', 'pagesChanged'] as const) {
+          book.on(event, () => counts.push(book.getPageCount()));
+        }
+        book.on('turnRejected', (e) => rejected.push(e.data.reason));
+        // Throws INVALID_PAGE on a book without pages.
+        book.on('changeState', (e) => {
+          if (e.data.state === 'read') book.turnToPage(4);
+        });
+        let turned: unknown;
+        onConnect = () => {
+          turned = turn(book);
+        };
+        move();
+        expect(turned).toBe(false);
+        expect(rejected).toEqual(['superseded']);
+        expect(new Set(counts)).toEqual(new Set([9]));
+        expect({ count: book.getPageCount(), state: book.getState() }).toEqual({
+          count: 9,
+          state: 'read',
+        });
+        expect(leavesIn(book)).toHaveLength(9);
+        book.off('changeState');
+        expect(book.flipNext()).toBe(true);
+      });
+    }
+  }
+
+  test('a turn in a newer book is not refused because an older load is still moving pages', () => {
+    const { book } = unloaded();
+    book.loadFromHTML(makePages(4));
+    let turned: boolean | undefined;
+    book.on('loaded', () => {
+      turned = book.turnToNextPage();
     });
-    vi.advanceTimersByTime(1000);
-    expect(book.getCurrentPageIndex()).toBe(0);
-    expect(book.flipNext()).toBe(true);
-    vi.advanceTimersByTime(1000);
-    expect(book.getCurrentPageIndex()).toBe(1);
+    onConnect = () => {
+      book.loadFromHTML(makePages(6));
+    };
+    book.loadFromHTML(withLoader(5));
+    expect(turned).toBe(true);
+    expect(book.getPageCount()).toBe(6);
   });
+
+  for (const inner of [...loads, 'clear', 'destroy'] as const) {
+    test(`${inner} from a page a new load hands back to the host wins`, () => {
+      const { book, host } = unloaded();
+      book.loadFromHTML(withLoader(4));
+      const newer = makePages(3);
+      const loaded: number[] = [];
+      book.on('loaded', (e) => loaded.push(e.data.pageCount));
+      onConnect = () => {
+        if (inner === 'clear' || inner === 'destroy') book[inner]();
+        else book[inner](newer);
+      };
+      book.loadFromHTML(makePages(5));
+      const gone = inner === 'destroy';
+      const kept = inner === 'clear' || gone ? [] : newer;
+      expect(host.querySelectorAll('.stf__block')).toHaveLength(gone ? 0 : 1);
+      expect(book.getPageCount()).toBe(kept.length);
+      expect(gone ? [] : leavesIn(book)).toEqual(kept);
+      expect(loaded).toEqual(kept.length > 0 ? [3] : []);
+      if (kept.length > 0) {
+        expect(book.turnToNextPage()).toBe(true);
+        expect(book.getOrientation()).toBe('portrait');
+      }
+    });
+  }
+
+  test('a turn after destroy() from a page is told that the book is gone', () => {
+    const { book } = unloaded();
+    book.loadFromHTML(makePages(4));
+    let error: unknown;
+    onConnect = () => {
+      book.destroy();
+      error = thrownBy(() => {
+        book.turnToPage(1);
+      });
+    };
+    book.updateFromHtml(withLoader(5));
+    expect(error).toMatchObject({ code: 'DESTROYED' });
+  });
+
+  for (const inner of loads) {
+    test(`${inner} from a page a new load hands back keeps the pages it reuses`, () => {
+      const { book } = unloaded();
+      const pages = withLoader(5, 3);
+      book.loadFromHTML(pages);
+      const newer = pages.slice(0, 2);
+      onConnect = () => {
+        book[inner](newer);
+      };
+      book.loadFromHTML(makePages(4));
+      expect(leavesIn(book)).toEqual(newer);
+      expect(book.getPageCount()).toBe(2);
+    });
+  }
+
+  for (const inner of loads) {
+    test(`${inner} from a page clear() hands back keeps the pages it reuses`, () => {
+      const { book } = unloaded();
+      const pages = withLoader(5, 3);
+      book.loadFromHTML(pages);
+      const newer = pages.slice(0, 2);
+      onConnect = () => {
+        book[inner](newer);
+      };
+      book.clear();
+      expect(leavesIn(book)).toEqual(newer);
+      expect(book.getPageCount()).toBe(2);
+      expect(newer.every((page) => page.classList.contains('stf__item'))).toBe(true);
+    });
+  }
 
   test('a load made by a page as an update removes it may reuse the pages still to be removed', () => {
     const { book } = unloaded();
@@ -635,6 +769,18 @@ describe('FB-D6 the portrait fold copy shows what the page shows', () => {
   });
 
   test('the scroll offset of the page and of a scroller after a replaced embed', () => {
+    // As in a browser, and unlike jsdom: outside the document nothing scrolls.
+    for (const side of ['scrollTop', 'scrollLeft'] as const) {
+      const native = Object.getOwnPropertyDescriptor(Element.prototype, side);
+      if (!native) throw new Error(`no ${side}`);
+      Object.defineProperty(Element.prototype, side, {
+        ...native,
+        set(this: Element, value: number) {
+          if (this.isConnected) native.set?.call(this, value);
+        },
+      });
+      cleanups.push(() => Object.defineProperty(Element.prototype, side, native));
+    }
     const copy = copyOf(
       '<video><source><track></video><div id="box"><p>x</p></div><p id="still">y</p>',
       (page) => {
@@ -671,7 +817,47 @@ describe('FB-D6 a page whose copy is built differently', () => {
     (page.querySelector('select') as HTMLSelectElement).selectedIndex = 1;
     (page.querySelector('p') as HTMLElement).scrollTop = 9;
     expect(book.flipNext()).toBe(true);
-    expect(book.getBlockElement().querySelector('[data-stf-clone] i')).not.toBeNull();
+    const copy = book.getBlockElement().querySelector('[data-stf-clone]');
+    expect(copy?.querySelector('i')).not.toBeNull();
+    // What stands behind it is still paired with itself.
+    expect(copy?.querySelector('select')?.selectedIndex).toBe(1);
+    expect(copy?.querySelector('p')?.scrollTop).toBe(9);
+  });
+
+  test('a control it adds does not get the choice made in another one', () => {
+    const options = '<option>a<option>b<option>c';
+    let building = false;
+    customElements.define(
+      'adds-select',
+      class extends HTMLElement {
+        constructor() {
+          super();
+          if (building) this.insertAdjacentHTML('afterbegin', `<select>${options}</select>`);
+        }
+      },
+    );
+    customElements.define(
+      'swaps-select',
+      class extends HTMLElement {
+        constructor() {
+          super();
+          if (building) this.innerHTML = `<select name="new">${options}</select>`;
+        }
+      },
+    );
+    const { book, pages } = makeBook({ pageCount: 4, flippingTime: 400 });
+    const page = pages[0] as HTMLElement;
+    const own = `<select>${options}</select>`;
+    page.innerHTML = `<adds-select>${own}</adds-select><swaps-select>${own}</swaps-select>${own}`;
+    for (const select of page.querySelectorAll('select')) select.selectedIndex = 2;
+    building = true;
+    expect(book.flipNext()).toBe(true);
+    const copy = book.getBlockElement().querySelector('[data-stf-clone]');
+    const chosen = (selector: string) =>
+      Array.from(copy?.querySelectorAll<HTMLSelectElement>(selector) ?? [], (s) => s.selectedIndex);
+    expect(chosen('adds-select select')).toEqual([0, 0]);
+    expect(chosen('swaps-select select')).toEqual([0]);
+    expect(chosen(':scope > select')).toEqual([2]);
   });
 });
 

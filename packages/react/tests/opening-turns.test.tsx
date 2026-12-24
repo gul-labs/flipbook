@@ -59,13 +59,20 @@ interface Options {
   start?: State;
   flippingTime?: number;
   strict?: boolean;
+  pageTransition?: 'animate' | 'instant';
   onOpening?: (book: Book, set: (state: State) => void) => void;
   onLoaded?: (book: Book) => void;
   onRejected?: (book: Book) => void;
 }
 
 /** A controlled book that follows every page change, and acts on the first one. */
-function open({ start = { page: 3, count: 6 }, flippingTime = 0, strict, ...on }: Options) {
+function open({
+  start = { page: 3, count: 6 },
+  flippingTime = 0,
+  pageTransition = 'animate',
+  strict,
+  ...on
+}: Options) {
   const ref = createRef<FlipBookHandle>();
   const events: string[] = [];
   const rejected: TurnRejected[] = [];
@@ -80,6 +87,7 @@ function open({ start = { page: 3, count: 6 }, flippingTime = 0, strict, ...on }
         height={300}
         usePortrait
         flippingTime={flippingTime}
+        pageTransition={pageTransition}
         ref={ref}
         page={state.page}
         onReady={(book: BookSnapshot) => events.push(`ready ${book.page}`)}
@@ -135,8 +143,8 @@ const superseded = (landedOn: number) => ({
 });
 
 const turns: Array<{ name: string; turn: (book: Book) => boolean; instantOnly?: boolean }> = [
-  { name: 'flipNext()', turn: (book) => book.flipNext() },
-  { name: 'flipPrev()', turn: (book) => book.flipPrev() },
+  { name: 'flipNext()', turn: (book) => book.flipNext(), instantOnly: true },
+  { name: 'flipPrev()', turn: (book) => book.flipPrev(), instantOnly: true },
   { name: 'turnToPage(5)', turn: (book) => book.turnToPage(5) },
   { name: 'flipToPage(5)', turn: (book) => book.flipToPage(5), instantOnly: true },
 ];
@@ -196,18 +204,65 @@ test('reduced motion makes `flipToPage` instant, so it is refused as well', () =
   expect({ results, at: book.at() }).toEqual({ results: [false], at: 3 });
 });
 
-test('an animated `flipToPage` turns the book, as it always has', () => {
+test.each([
+  { name: 'flipNext()', turn: (book: Book) => book.flipNext(), portrait: 4, landscape: 4 },
+  { name: 'flipPrev()', turn: (book: Book) => book.flipPrev(), portrait: 2, landscape: 0 },
+  { name: 'flipToPage(5)', turn: (book: Book) => book.flipToPage(5), portrait: 5, landscape: 4 },
+])('an animated $name turns the book of a consumer who follows it', (row) => {
+  for (const strict of [false, true]) {
+    for (const [width, opened, end] of [
+      [PORTRAIT, 3, row.portrait],
+      [LANDSCAPE, 2, row.landscape],
+    ] as const) {
+      blockWidth = width;
+      const results: boolean[] = [];
+      const book = open({
+        strict,
+        flippingTime: 400,
+        onOpening: (handle) => results.push(row.turn(handle)),
+      });
+      expect({ results, at: book.at(), rejected: book.rejected }).toEqual({
+        results: [true],
+        at: end,
+        rejected: [],
+      });
+      expect(book.events.slice(2)).toEqual([`change ${opened}`, `change ${end}`]);
+      cleanup();
+    }
+  }
+});
+
+describe('`turnToPage` on a refill, where `page` answers with an animation', () => {
+  const refill = (pageTransition: 'animate' | 'instant') => {
+    const results: boolean[] = [];
+    const book = open({
+      start: { page: 0, count: 6 },
+      flippingTime: 400,
+      pageTransition,
+      onOpening: (handle) => results.push(handle.turnToPage(5)),
+    });
+    book.set({ page: 0, count: 0 });
+    book.set({ page: 3, count: 6 });
+    return { results, at: book.at() };
+  };
+
+  test('takes a consumer who follows it there', () => {
+    expect(refill('animate')).toEqual({ results: [true], at: 5 });
+  });
+
+  test('but not when `page` is applied at once', () => {
+    expect(refill('instant')).toEqual({ results: [false], at: 3 });
+  });
+});
+
+test('a request that is no turn is answered as at any other time', () => {
   const results: boolean[] = [];
   const book = open({
-    flippingTime: 400,
-    onOpening: (handle) => results.push(handle.flipToPage(5)),
+    start: { page: 5, count: 6 },
+    onOpening: (handle) => results.push(handle.flipNext(), handle.turnToPage(99)),
   });
-  expect({ results, at: book.at(), rejected: book.rejected }).toEqual({
-    results: [true],
-    at: 5,
-    rejected: [],
-  });
-  expect(book.events.slice(2)).toEqual(['change 3', 'change 5']);
+  expect(results).toEqual([false, false]);
+  expect(book.rejected.map((info) => info.reason)).toEqual(['boundary', 'invalidPage']);
 });
 
 test('asking for the page the book opened at is not a turn', () => {

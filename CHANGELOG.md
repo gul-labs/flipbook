@@ -8,7 +8,7 @@ All notable changes to this monorepo will be documented in this file.
 
 - **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
 - **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
-- **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, pages could go missing or old ones stay beside new ones. The newest load now wins.
+- **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, pages could go missing or old ones stay beside new ones. The newest load now wins, also when the page is handed back to your markup by the load that replaces it. A turn such a page requests while `loadFromHTML` or `updateFromHtml` replaces a book is refused and reported once as `superseded`; before, one requested during `loadFromHTML` could start and be dropped.
 - **`updateSettings` with `undefined`** for `hardCovers`, `initialPage` or `injectStyles` reset the setting for the next `updateFromHtml`. It now changes nothing.
 - **Event data is yours.** Changing `e.data` in one listener changed what the next one received. Each listener now gets its own copy.
 - **Mouse on a corner, finger elsewhere.** A touch drag folded the page the mouse was resting on. It now folds the page you touch.
@@ -19,13 +19,14 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Fixed — React binding
 
-- **Turns requested from the opening `onPageChange`.** `ref.flipNext()` called there turned the book and a controlled `page` turned it back, so the listener saw 3, 4, 3. `flipNext`, `flipPrev`, `turnToPage` and an instant `flipToPage` now return `false` there, with one `superseded` rejection, as in 3.2.2. This includes the opening after a refill. An animated `flipToPage` still turns.
+- **Turns requested from the opening `onPageChange`.** With `flippingTime={0}`, `ref.flipNext()` called there turned the book and a controlled `page` turned it straight back, so the listener saw 3, 4, 3. A turn that would be undone like that now returns `false`, with one `superseded` rejection: any instant turn, and `turnToPage` when the book mounts. Animated `flipNext`, `flipPrev` and `flipToPage` turn the book as before.
+- **Books rendered into an iframe or a shadow root.** Focus stays in the book when the focused page turns away, and in an iframe the arrow keys work from the book's own controls.
 - **`style` changed together with `hardCovers`** on an `autoSize={false}` book kept the old size. The new style now wins, also when the book is unmounted, destroyed or hidden with `<Activity>`, or when `autoSize` is turned off in the same render.
 - **`lazyRadius` with component pages.** A second quick turn, a drag or a press was lost when the window moved, because the pages were reloaded. The reload now waits until the book is at rest. With `lazyRadius={1}` a second turn made before the first ends passes a blank page; use a radius of 2 or more, or wrap the component in a host element.
 
 ### Size
 
-- The HTML engine is **69.16 kB raw / 17.72 kB brotli / 19.93 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 1.6 kB raw and 0.56 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
+- The HTML engine is **69.77 kB raw / 17.88 kB brotli / 20.11 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 2.2 kB raw and 0.72 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
 
 ## 3.2.3
 

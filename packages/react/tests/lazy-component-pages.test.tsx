@@ -262,16 +262,250 @@ describe('a press held as the turn before it ends', () => {
     expect(held(ref)).toBe('-123--');
   });
 
-  test.each([
-    { name: 'a press the browser cancels', type: 'pointercancel' },
-    { name: 'a release nobody heard', type: 'pointermove' },
-  ])('$name does not keep the window waiting', async ({ type }) => {
+  test('a press the browser cancels does not keep the window waiting', async () => {
     const { ref } = pressed();
     await act(async () => {
-      send(document.body, type, 0);
+      send(document.body, 'pointercancel', 0);
       await new Promise((done) => setTimeout(done, 5));
     });
     expect(held(ref)).toBe('012---');
+  });
+
+  describe('with timers under control', () => {
+    beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+    afterEach(() => void vi.useRealTimers());
+
+    test('a release nobody hears does not keep the window waiting for good', () => {
+      const { ref } = pressed();
+      act(() => void vi.advanceTimersByTime(900));
+      expect(held(ref)).toBe('01----');
+      act(() => void vi.advanceTimersByTime(200));
+      expect(held(ref)).toBe('012---');
+    });
+
+    test.each([{ released: false }, { released: true }])(
+      'unmounting leaves no timer behind (released: $released)',
+      ({ released }) => {
+        const { leaf } = pressed();
+        // Not inside `act`, which would run the timer.
+        if (released) send(leaf, 'pointerup', 0);
+        expect(vi.getTimerCount()).toBeGreaterThan(0);
+        cleanup();
+        expect(vi.getTimerCount()).toBe(0);
+      },
+    );
+  });
+});
+
+describe('listeners', () => {
+  /** What is left on `window` after mounting and unmounting a book in StrictMode. */
+  function windowListeners(lazyRadius: number | undefined) {
+    const now = new Map<string, number>();
+    let most = 0;
+    const count = (type: string, by: number): void => {
+      if (!type.startsWith('pointer')) return;
+      now.set(type, (now.get(type) ?? 0) + by);
+      most = Math.max(most, now.get(type)!);
+    };
+    const add = window.addEventListener.bind(window);
+    const remove = window.removeEventListener.bind(window);
+    vi.spyOn(window, 'addEventListener').mockImplementation((...args: Parameters<typeof add>) => {
+      count(args[0], 1);
+      add(...args);
+    });
+    vi.spyOn(window, 'removeEventListener').mockImplementation(
+      (...args: Parameters<typeof remove>) => {
+        count(args[0], -1);
+        remove(...args);
+      },
+    );
+    const view = render(
+      <StrictMode>
+        <HTMLFlipBook width={200} height={300} {...(lazyRadius !== undefined && { lazyRadius })}>
+          {components(3)}
+        </HTMLFlipBook>
+      </StrictMode>,
+    );
+    view.unmount();
+    return { most, left: [...now.values()].filter((n) => n !== 0) };
+  }
+
+  test('of a lazy book are all taken off', () => {
+    expect(windowListeners(1)).toEqual({ most: 1, left: [] });
+  });
+
+  test('are not added at all for any other book', () => {
+    expect(windowListeners(undefined)).toEqual({ most: 0, left: [] });
+  });
+});
+
+/**
+ * A book rendered from this window into another tree. Each iframe has its own
+ * `window`, and its own `Node` and `HTMLElement`.
+ */
+describe.each(['iframe', 'shadow root'])('a book in an %s', (where) => {
+  let container: HTMLElement;
+  let view: Window & typeof globalThis;
+  let tree: Document | ShadowRoot;
+  let outer: HTMLElement;
+
+  beforeEach(() => {
+    outer = document.createElement(where === 'iframe' ? 'iframe' : 'div');
+    document.body.append(outer);
+    if (where === 'iframe') {
+      const frame = outer as HTMLIFrameElement;
+      view = frame.contentWindow as Window & typeof globalThis;
+      tree = frame.contentDocument!;
+      container = tree.createElement('div');
+      tree.body.append(container);
+      for (const [name, value] of [
+        ['offsetWidth', () => blockWidth],
+        ['offsetHeight', () => 300],
+      ] as const) {
+        Object.defineProperty(view.HTMLElement.prototype, name, {
+          configurable: true,
+          get: value,
+        });
+      }
+    } else {
+      view = window;
+      tree = outer.attachShadow({ mode: 'open' });
+      container = document.createElement('div');
+      tree.append(container);
+    }
+  });
+  afterEach(() => {
+    cleanup();
+    outer.remove();
+  });
+
+  function mount() {
+    const ref = newRef();
+    const Button = forwardRef<HTMLDivElement, { n: number }>(function Button({ n }, hostRef) {
+      return (
+        <div ref={hostRef}>
+          <button type="button">{n}</button>
+        </div>
+      );
+    });
+    render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {Array.from({ length: 6 }, (_, i) => (
+          <Button key={i} n={i} />
+        ))}
+      </HTMLFlipBook>,
+      { container },
+    );
+    frames();
+    return ref;
+  }
+  const send = (target: EventTarget, type: string): void => {
+    const event = new view.MouseEvent(type, { bubbles: true, composed: true, button: 0 });
+    Object.defineProperties(event, {
+      pointerId: { value: 1 },
+      isPrimary: { value: true },
+      pointerType: { value: 'mouse' },
+    });
+    target.dispatchEvent(event);
+  };
+
+  test('hears a click end, so that the window keeps following', async () => {
+    const ref = mount();
+    const button = container.querySelector('button')!;
+    await act(async () => {
+      send(button, 'pointerdown');
+      send(button, 'pointerup');
+      await new Promise((done) => setTimeout(done, 5));
+    });
+    for (const window of ['012---', '-123--']) {
+      act(() => void ref.current!.flipNext());
+      frames();
+      expect(held(ref)).toBe(window);
+    }
+  });
+
+  test('keeps the focus in the book when its page turns away', () => {
+    const ref = mount();
+    act(() => container.querySelector('button')!.focus());
+    act(() => void ref.current!.flipNext());
+    frames();
+    expect(tree.activeElement).toBe(container.firstElementChild);
+  });
+
+  test('is turned by the arrow keys from its own controls', () => {
+    const ref = mount();
+    const control = [...container.querySelectorAll('button')].find(
+      (button) => button.closest('.stf__block') === null,
+    )!;
+    act(() => {
+      control.dispatchEvent(
+        new view.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, composed: true }),
+      );
+    });
+    frames();
+    expect(engineOf(ref).getCurrentPageIndex()).toBe(1);
+  });
+});
+
+/** Keys a consumer may use, whatever the binding adds for the placeholders. */
+describe('page keys', () => {
+  const page = (n: number, key?: string | number) =>
+    key === undefined ? <Page n={n} /> : <Page key={key} n={n} />;
+  const special = ['a', 'a/lazy', 'lazy.$a', 'lazy', '.$a', '$a', '.0', 'a:0', 'a=0', '0', 'null'];
+  test.each([
+    { name: 'that look like a placeholder', pages: [page(0, 'chapter'), page(1, 'chapter/lazy')] },
+    { name: 'with characters React escapes', pages: special.map((key, i) => page(i, key)) },
+    { name: 'that are numbers', pages: [page(0, 0), page(1, 1), page(2, 10)] },
+    {
+      name: 'repeated in two mapped lists',
+      pages: [
+        [page(0, 'a'), page(1, 'a/lazy')],
+        [page(2, 'a'), page(3, 'a/lazy')],
+      ],
+    },
+    {
+      // A fragment's children are static to React, so it asks for no keys.
+      name: 'left out',
+      pages: null,
+    },
+  ])('$name each keep one page', ({ pages }) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const strict of [false, true]) {
+      const ref = newRef();
+      const ui = (lazyRadius: number) =>
+        wrapped(
+          strict,
+          pages === null ? (
+            <HTMLFlipBook {...base} lazyRadius={lazyRadius} initialPage={1} ref={ref}>
+              <Page n={0} />
+              <Page n={1} />
+              text
+              <Page n={3} />
+            </HTMLFlipBook>
+          ) : (
+            <HTMLFlipBook {...base} lazyRadius={lazyRadius} initialPage={1} ref={ref}>
+              {pages}
+            </HTMLFlipBook>
+          ),
+        );
+      const view = render(ui(0));
+      frames();
+      const count = engineOf(ref).getPageCount();
+      for (const radius of [20, 0, 20, 0, 20]) {
+        view.rerender(ui(radius));
+        frames();
+        expect(engineOf(ref).getPageCount()).toBe(count);
+        expect(strays(view.container, ref)).toBe(0);
+        expect(sorted(live)).toEqual(radius === 0 ? [1] : sorted(live).filter((n) => n < count));
+        if (radius > 0) {
+          expect(held(ref)).toBe(
+            pages === null ? '01text3' : Array.from({ length: count }, (_, i) => i).join(''),
+          );
+        }
+      }
+      view.unmount();
+    }
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 

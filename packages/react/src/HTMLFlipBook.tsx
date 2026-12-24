@@ -67,7 +67,11 @@ const snapshotOf = (engine: PageFlip): BookSnapshot => ({
   visiblePages: engine.getVisiblePages(),
 });
 
-/** Whether a turn takes time: the engine's own rule, which it does not export. */
+/**
+ * Whether a turn takes time: the engine's own rule, which it does not export.
+ * Asked of the window this code runs in, as the engine does, and not of the
+ * book's, which can be another one: the two answers have to agree.
+ */
 const turnsAnimate = (engine: PageFlip): boolean => {
   const { flippingTime, respectReducedMotion } = engine.getSettings();
   const reduced =
@@ -76,6 +80,16 @@ const turnsAnimate = (engine: PageFlip): boolean => {
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   return flippingTime > 0 && !reduced;
 };
+
+/** What has the focus, in the document or shadow root the book is in. */
+const focusedAround = (root: HTMLElement | null): Element | null =>
+  (root?.getRootNode() as Partial<DocumentOrShadowRoot> | undefined)?.activeElement ?? null;
+
+/**
+ * How long a press may keep the lazy window waiting. The release of a press can
+ * go unheard: the pointer left the frame, or another listener stopped the event.
+ */
+const PRESS_LIMIT = 1000;
 
 const SIZE_STYLES = HOST_STYLES.filter((name) => name !== 'display');
 
@@ -359,7 +373,7 @@ function wrapChildren(
   const leaves: ReactElement[] = [];
   const keys = Children.map(children, (child) => {
     leaves.push(isValidElement(child) ? child : <div>{child}</div>);
-    return <i key={isValidElement(child) ? child.key : undefined} />;
+    return <i key={(isValidElement(child) ? child.key : null) ?? undefined} />;
   });
   const list: ReactElement[] = [];
   const lazy = new Map<string, boolean>();
@@ -412,15 +426,15 @@ function wrapChildren(
     }
 
     // A component has no host type to match, so its placeholder is another
-    // node, under a key of its own. The one the engine holds stays mounted
+    // node, under a key of its own: a page's always starts with a dot, put
+    // there by `Children.map`, so no key of the consumer's can be the same. The one the engine holds stays mounted
     // beside the one that is to replace it until the engine has let go of it:
     // that waits for a turn to end, and React must not decide it by unmounting.
     const held = loaded.get(key);
     lazy.set(key, far);
     if (far) placeholders.add(index);
     if (!far || held === false) list.push(page());
-    if (far || held === true)
-      list.push(placeholder('div', `${key}/lazy`, placeholderRefFor(index)));
+    if (far || held === true) list.push(placeholder('div', `lazy${key}`, placeholderRefFor(index)));
   });
 
   return { list, count: leaves.length, lazy, placeholders };
@@ -478,8 +492,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const loadedLazy = useRef<ReadonlyMap<string, boolean>>(new Map());
     /** Set while the engine holds a page the window has moved past, for a turn's sake. */
     const swapWaiting = useRef(false);
-    /** The pointers now pressed on the book. */
-    const pressed = useRef(new Set<number>());
+    /** The pointers now pressed on the book, with the timer that will forget each. */
+    const pressed = useRef(new Map<number, ReturnType<typeof setTimeout>>());
     const childCount = useRef(0);
     /** Monotonic stamp; `pages.gen` matches once the filling commit has run. */
     const slotGeneration = useRef(0);
@@ -631,8 +645,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         restoreOwnStyle(rootRef.current, builtStyle.current, styleHold.current, HOST_STYLES);
       }
       const host = pageHostRef.current;
-      const active = typeof document === 'undefined' ? null : document.activeElement;
-      if (host !== null && active instanceof Node && host.contains(active)) {
+      const active = focusedAround(rootRef.current);
+      if (host !== null && active !== null && host.contains(active)) {
         rootRef.current?.focus({ preventScroll: true });
       }
       pageHostRef.current = null;
@@ -836,10 +850,20 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * whether a turn was refused meanwhile. The book has not been read yet and
      * `page` still says where it is, so a turn asked for from inside that call
      * would only be turned back, with the reader and the listener seeing both.
+     *
+     * Only a turn that is over at once, and only where `page` answers at once.
+     * If either takes time, a consumer who follows the turn gets there first.
      */
     const opening = useRef<{ refused: boolean } | null>(null);
-    const refusedByOpening = useCallback((): boolean => {
+    const transitionHold = useRef(pageTransition);
+    transitionHold.current = pageTransition;
+    const refusedByOpening = useCallback((engine: PageFlip): boolean => {
       if (opening.current === null) return false;
+      const answersAtOnce =
+        firstControlledApply.current ||
+        transitionHold.current === 'instant' ||
+        !turnsAnimate(engine);
+      if (!answersAtOnce) return false;
       opening.current.refused = true;
       return true;
     }, []);
@@ -931,12 +955,12 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           return false;
         }
 
-        // An animated `flipToPage` is let through: it has always turned the book
-        // from here, and a consumer who follows it ends up on that page.
+        // A page the book cannot show, or shows already, is not a turn.
         if (
           !(animate && turnsAnimate(engine)) &&
+          engine.getPageElement(page) !== null &&
           !engine.getVisiblePages().includes(page) &&
-          refusedByOpening()
+          refusedByOpening(engine)
         ) {
           return false;
         }
@@ -998,7 +1022,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           });
           return false;
         }
-        if (refusedByOpening()) return false;
+        if (!turnsAnimate(engine) && engine.canTurn(direction) && refusedByOpening(engine))
+          return false;
 
         return direction === 'next'
           ? engine.flipNext(corner ?? FlipCorner.TOP)
@@ -1479,35 +1504,38 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     // A press is the start of a click or a drag, and a load makes the engine
     // forget it. The engine does not say that it holds one, so the lazy window
     // is told here to wait for the release as it does for a turn.
+    const isLazy = lazyRadius !== undefined;
     useEffect(() => {
       const root = rootRef.current;
-      if (!root) return;
+      // The book's own window: a book can be rendered into an iframe from outside.
+      const view = root?.ownerDocument.defaultView;
+      if (!isLazy || !root || !view) return;
       const held = pressed.current;
-      const press = (event: PointerEvent): void => {
-        held.add(event.pointerId);
+      const forgetAfter = (id: number, delay: number): void => {
+        clearTimeout(held.get(id));
+        const forget = (): void => {
+          held.delete(id);
+          if (swapWaiting.current) setReloads((n) => n + 1);
+        };
+        held.set(id, setTimeout(forget, delay));
       };
+      const press = (event: PointerEvent): void => forgetAfter(event.pointerId, PRESS_LIMIT);
       const release = (event: PointerEvent): void => {
-        if (!held.delete(event.pointerId) || !swapWaiting.current) return;
-        // Not at once: React may flush this before the engine hears the release.
-        setTimeout(() => setReloads((n) => n + 1));
-      };
-      // A release outside the window may never be heard of.
-      const move = (event: PointerEvent): void => {
-        if (event.buttons === 0) release(event);
+        // Not at once: the engine hears the release after this.
+        if (held.has(event.pointerId)) forgetAfter(event.pointerId, 0);
       };
       // Capturing, because a page may stop its own events.
       root.addEventListener('pointerdown', press, true);
-      window.addEventListener('pointerup', release, true);
-      window.addEventListener('pointercancel', release, true);
-      window.addEventListener('pointermove', move, true);
+      view.addEventListener('pointerup', release, true);
+      view.addEventListener('pointercancel', release, true);
       return () => {
-        held.clear();
         root.removeEventListener('pointerdown', press, true);
-        window.removeEventListener('pointerup', release, true);
-        window.removeEventListener('pointercancel', release, true);
-        window.removeEventListener('pointermove', move, true);
+        view.removeEventListener('pointerup', release, true);
+        view.removeEventListener('pointercancel', release, true);
+        for (const timer of held.values()) clearTimeout(timer);
+        held.clear();
       };
-    }, []);
+    }, [isLazy]);
 
     useEffect(() => {
       const engine = engineRef.current;
@@ -1739,7 +1767,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        * off: without it `focus()` on a plain <div> is a no-op and focus would
        * still land on <body>.
        */
-      const active = typeof document === 'undefined' ? null : document.activeElement;
+      const active = focusedAround(rootRef.current);
       const losesFocus =
         active !== null &&
         nodes.some((node, index) => !visible.has(index) && node.contains(active));
@@ -1944,8 +1972,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // widget that is focusable without one of those roles is not on it, so
       // the book stole its arrow keys and called `preventDefault`. Focus is the
       // authority on who owns a key press; a selector is not.
-      const fromOwnControls =
-        event.target instanceof Node && controlsRef.current?.contains(event.target) === true;
+      const fromOwnControls = controlsRef.current?.contains(event.target as Node) === true;
       if (event.target !== event.currentTarget && !fromOwnControls) return;
 
       const rtl = props.readingDirection === 'rtl';

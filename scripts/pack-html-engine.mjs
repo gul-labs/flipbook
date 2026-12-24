@@ -121,8 +121,8 @@ console.log(`html-engine.js ${files.join('+')} ${bytes} B (${(bytes / 1000).toFi
 // 69, transfer up for the fixes.
 // 2026-12-23, later: fixes for the defects that audit had only recorded
 // (FB-D2 to FB-D14: fold copy scroll and <select> state, DOM order, shadow
-// roots and iframes, drags from the press point): 69.16 kB raw / 17.72 kB
-// brotli / 19.93 kB gzip by size-limit. Owner approved raising the ceilings;
+// roots and iframes, drags from the press point): 69.77 kB raw / 17.88 kB
+// brotli / 20.11 kB gzip by size-limit. Owner approved raising the ceilings;
 // set to 70 / 18 / 20.2 kB.
 const RAW_ALARM_BYTES = 70_000;
 

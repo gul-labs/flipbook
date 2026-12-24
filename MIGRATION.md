@@ -363,10 +363,18 @@ Handler renames (all receive payloads directly, no `.data`):
   the spread that shows `page`, not the page the engine opened at. If the two differ,
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
+- **Turns requested by a page while it is added or handed back** (3.2.4). A
+  custom element that asks for a turn from `connectedCallback` or
+  `disconnectedCallback` during `loadFromHTML` / `updateFromHtml` gets `false`
+  and one `turnRejected` with `superseded`. `flipToPage` and `turnToPage`
+  called there no longer throw `PAGE_NOT_IN_SPREAD` / `INVALID_PAGE`.
 - **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
-  reports where it opened, `ref.flipNext()`, `flipPrev()`, `turnToPage()` and an
-  instant `flipToPage()` return `false`, and `onTurnRejected` reports
-  `superseded` once. To move the book from there, set `page`.
+  reports where it opened, a turn that `page` would undo at once returns
+  `false`, and `onTurnRejected` reports `superseded` once. These are instant
+  turns (`flippingTime={0}` or reduced motion), and `turnToPage()` when the book
+  mounts or `pageTransition` is `'instant'`. Animated `flipNext()`, `flipPrev()`
+  and `flipToPage()` turn the book; update `page` from `onPageChange` to stay
+  there. To open somewhere else, set `page`.
 - **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window
   move now comes once the book is at rest. Until then the old and new elements
   of a page can both be mounted; the new one is hidden. A reader who turns again
