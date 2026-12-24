@@ -1061,8 +1061,8 @@ describe('FB-D6 no page content stops a turn', () => {
 
 describe('FB-D6 a page that is itself the odd element', () => {
   // Everything the engine reads of the leaf, or calls on it, to make the copy.
-  // `cloneNode`, `style`, `classList` and `setAttribute` were
-  // needed in 3.2.3 too: a page without those is not a page.
+  // `cloneNode`, `style` and `classList` were needed in 3.2.3 too: a page without
+  // those is not a page.
   const members = [
     'parentElement',
     'matches',
@@ -1082,6 +1082,90 @@ describe('FB-D6 a page that is itself the odd element', () => {
     ['select', 'selectedOptions'] as const,
     ['select', 'options'] as const,
   ];
+
+  // Every member of a page the engine might use, but for those it says it does:
+  // `classList`, `style`, `dataset` and `cloneNode`. On the class, as an author
+  // writes them, so the fold copy has them too.
+  test.each([
+    ...['remove', 'append', 'appendChild', 'prepend', 'insertBefore', 'before', 'after'],
+    ...['replaceWith', 'replaceChildren', 'contains', 'isConnected'],
+    ...['setAttribute', 'getAttribute', 'removeAttribute', 'hasAttribute', 'attributes'],
+    ...['querySelector', 'querySelectorAll', 'matches', 'closest', 'isEqualNode'],
+    ...['parentNode', 'parentElement', 'nextSibling', 'previousSibling', 'firstChild'],
+    ...['children', 'childNodes', 'childElementCount', 'className', 'id', 'hidden', 'inert'],
+    ...['nodeType', 'localName', 'tagName', 'namespaceURI', 'ownerDocument', 'getRootNode'],
+    ...['compareDocumentPosition', 'scrollLeft', 'scrollTop', 'offsetWidth', 'offsetHeight'],
+    ...['getBoundingClientRect', 'addEventListener', 'removeEventListener', 'focus', 'blur'],
+  ])('a page whose own %s throws turns, is dropped and is handed back', (name) => {
+    const tag = `own-${name.toLowerCase()}`;
+    customElements.define(tag, class extends HTMLElement {});
+    Object.defineProperty(customElements.get(tag)?.prototype, name, {
+      get: () => {
+        throw new Error(name);
+      },
+      set: () => {
+        throw new Error(name);
+      },
+    });
+    const setup = () => {
+      const { host, book } = unloaded({ usePortrait: true });
+      const pages = [document.createElement(tag), ...makePages(3)];
+      host.append(...pages, 'end');
+      const before = Array.from(host.childNodes);
+      book.loadFromHTML(pages);
+      sizeElement(book.getBlockElement(), 300, 400);
+      book.update();
+      expect(book.getOrientation()).toBe('portrait');
+      return { host, book, pages, before };
+    };
+    const turned = setup();
+    expect(turned.book.flipNext()).toBe(true);
+    expect(turned.book.getState()).toBe('read');
+    expect(turned.book.getCurrentPageIndex()).toBe(1);
+    expect(turned.host.querySelector('[data-stf-clone]')).toBeNull();
+    turned.book.clear();
+    expect(Array.from(turned.host.childNodes).filter((n) => turned.before.includes(n))).toEqual(
+      turned.before,
+    );
+
+    const dropped = setup();
+    const [odd, ...rest] = dropped.pages as [HTMLElement, ...HTMLElement[]];
+    dropped.book.updateFromHtml(rest);
+    expect(leavesIn(dropped.book)).toEqual(rest);
+    expect(document.contains(odd)).toBe(false);
+
+    const destroyed = setup();
+    destroyed.book.destroy();
+    expect(Array.from(destroyed.host.childNodes)).toEqual(destroyed.before);
+  });
+
+  test.each(['removeAttribute', 'querySelectorAll'])(
+    'the copy of a video whose own %s throws is silenced all the same',
+    (name) => {
+      const silenced: boolean[] = [];
+      vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(function (this: Element) {
+        silenced.push(!this.hasAttribute('src') && this.childElementCount === 0);
+      });
+      const is = `loud-${name.toLowerCase()}`;
+      customElements.define(is, class extends HTMLVideoElement {}, { extends: 'video' });
+      Object.defineProperty(customElements.get(is)?.prototype, name, {
+        get: () => {
+          throw new Error(name);
+        },
+      });
+      const { host, book } = unloaded({ usePortrait: true });
+      const pages = makePages(3);
+      (pages[0] as HTMLElement).innerHTML =
+        `<video is="${is}" src="a.mp4"><source src="b.mp4"></video>`;
+      host.append(...pages);
+      book.loadFromHTML(pages);
+      sizeElement(book.getBlockElement(), 300, 400);
+      book.update();
+      silenced.length = 0;
+      expect(book.flipNext()).toBe(true);
+      expect(silenced).toEqual([true]);
+    },
+  );
 
   test.each(rows)('a <%s> whose own %s throws still turns', (tag, name) => {
     vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
@@ -1320,6 +1404,18 @@ describe('FB-D5 the DOM follows the page order', () => {
     }
     book.loadFromHTML(pages);
     expect(leavesIn(book)).toEqual(pages);
+  });
+
+  test('pages go back into a parent whose own insertBefore is something else', () => {
+    const { book } = unloaded();
+    const pages = makePages(3);
+    const home = document.createElement('form');
+    home.append(...pages, 'end');
+    const before = Array.from(home.childNodes);
+    book.loadFromHTML(pages);
+    Object.defineProperty(home, 'insertBefore', { value: document.createElement('input') });
+    book.clear();
+    expect(Array.from(home.childNodes)).toEqual(before);
   });
 
   test('a page like that goes back where it was', () => {

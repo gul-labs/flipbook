@@ -973,7 +973,10 @@ export class PageFlip extends EventObject {
           },
           () => {
             // That listener may have loaded other pages, or destroyed the book.
-            if (!this.superseded(generation)) render.showResting();
+            if (this.superseded(generation)) return;
+            this.whileMovingPages(() => {
+              render.showResting();
+            });
           },
           () => {
             // Take over an outstanding load announcement.
@@ -1575,7 +1578,7 @@ export class PageFlip extends EventObject {
       // renderer — is a real defect, and swallowing it into a silent `false`
       // would hide it from the consumer and from us. So is a typed error that a
       // listener threw while the turn ran: the page may well have moved.
-      if (!(err instanceof PageFlipError) || err === this.listenerError) throw err;
+      if (!(err instanceof PageFlipError) || this.listenerErrors.has(err)) throw err;
 
       this.dispatch('turnRejected', {
         ...context,

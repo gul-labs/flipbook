@@ -373,8 +373,10 @@ Handler renames (all receive payloads directly, no `.data`):
   `turnToPrevPage` return `false`, `turnToPage` does nothing (it returns nothing
   either way), and one `turnRejected` with `superseded` follows for all of them
   together. `flipToPage` and `turnToPage` no longer throw `PAGE_NOT_IN_SPREAD` /
-  `INVALID_PAGE` there. A turn asked for as the new book shows its opening pages
-  goes ahead, and so does one from a listener of the load. While the very first
+  `INVALID_PAGE` there. `updateFromHtml` draws the pages on screen before it
+  returns, and refuses a turn they ask for then as well. A turn asked for as
+  `loadFromHTML` shows its opening pages goes ahead, and so does one from a
+  listener of the load. While the very first
   `loadFromHTML` adds its pages there is no book yet, as in earlier releases:
   `flipNext` and `flipPrev` return `false` with `notReady`, and `flipToPage` and
   `turnToPage` throw `NOT_LOADED`.
@@ -382,8 +384,13 @@ Handler renames (all receive payloads directly, no `.data`):
   landscape, a drag that starts on a page with nothing to turn (the left page
   of the first spread, the right page of the last) no longer folds the other
   page when the pointer crosses the spine; press the page you want to turn. In
-  portrait a slow drag that starts just inside the page's left edge no longer
-  turns forward. Swipes are unchanged: they go the way they move.
+  portrait the page turns both ways, and a slow drag goes by the part of it that
+  was pressed: the left two fifths turn back and the rest forward, or the other
+  way round with `readingDirection: 'rtl'`. One that starts just inside the left
+  edge therefore no longer turns forward (with `rtl`, back). If the part pressed
+  has nothing to turn to (on the first page, the part that turns back), the drag takes
+  the other direction once the pointer is over the other part. Swipes are
+  unchanged: they go the way they move.
 - **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
   reports where it opened, a turn that `page` would undo at once returns
   `false`, and `onTurnRejected` reports `superseded` once. These are instant

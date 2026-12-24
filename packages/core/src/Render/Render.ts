@@ -1675,17 +1675,21 @@ export class Render {
   }
 
   /**
-   * Put the class {@link reload} took off back on the pages at rest, now that they
-   * are chosen, and not with the next frame: by then the browser has blurred the
-   * field the reader was in.
+   * Draw the pages at rest, now that they are chosen, and not with the next frame:
+   * by then the browser has blurred the field the reader was in, because
+   * {@link reload} hid its page. In their places, and not only visible: a frame is
+   * painted before the next one if this runs in a `requestAnimationFrame` or
+   * `ResizeObserver` callback. Not the whole of {@link drawFrame}: a turn that a
+   * `flip` listener has just started has no fold to draw before its first frame.
    */
   public showResting(): void {
-    for (const page of [this.leftPage, this.rightPage]) {
+    for (const [page, side] of [
+      [this.leftPage, PageOrientation.LEFT],
+      [this.rightPage, PageOrientation.RIGHT],
+    ] as const) {
       if (page === null) continue;
       this.lastShown.add(page);
-      // Through the page: the class can run its own code, and a page handed back by
-      // that is not to get it.
-      page.markShown();
+      page.simpleDraw(side);
     }
   }
 

@@ -108,7 +108,9 @@ export function ensureStylesFor(node: Node): void {
   if (target.querySelector(`style[${STYLE_ATTR}]`)) {
     return;
   }
-  const style = doc.createElement('style');
+  // Not `doc.createElement`: in an XML document that makes an element of no
+  // namespace, which styles nothing.
+  const style = target.ownerDocument.createElementNS('http://www.w3.org/1999/xhtml', 'style');
   style.setAttribute(STYLE_ATTR, '');
   style.textContent = FLIPBOOK_CSS;
 

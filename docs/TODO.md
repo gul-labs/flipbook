@@ -17,7 +17,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | Section                  | May reopen locked surface?          |
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1, FB-D15, FB-D16               |
+| Known defects            | FB-D1, FB-D15, FB-D16, FB-D17       |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -117,8 +117,18 @@ Each was reproduced with an executed probe. The open ones need a design decision
       beside `--soft`.** It is drawn soft, but host CSS written for
       `.stf__item.--hard` still matches it. The `Page` constructor adds the class
       of the new density and takes nothing off, because a `--hard` there can be the
-      host's own (`packages/core/src/Page/Page.ts:177`). The same in 3.2.3.
+      host's own (`packages/core/src/Page/Page.ts:177`). The same in 3.2.3. An
+      author's own `--soft` or `--hard` beside the engine's class is the same open
+      question, for every load: the page has both while it is in the book.
       (2026-12-24)
+- [ ] **FB-D17 An `updateFromHtml` that throws after dropping pages leaves the
+      book without them.** `UI.updateItems` takes the dropped pages out of the DOM
+      (`packages/core/src/UI/UI.ts:652`) before the new ones go in and are built
+      (`packages/core/src/PageFlip.ts:919`). If either throws, for instance on an
+      item that is not an element, the engine keeps the old collection: a book of
+      six still counts six with one in the block, `turnToPage(3)` lands on a page
+      that is not in the document, and `flipNext()` returns `false`. An error of
+      the caller, and the same in spirit in 3.2.3. (2026-12-24)
 
 ---
 

@@ -1079,7 +1079,8 @@ export class Flip {
           // own state, and once READ is announced this turn is finished, so
           // anything the listener installs is by definition not ours to clear.
           this.reset();
-          this.setState(FlippingState.READ);
+          // That writes classes, and a page can start the next turn from one.
+          if (this.turnGeneration === generation) this.setState(FlippingState.READ);
         }
       };
 

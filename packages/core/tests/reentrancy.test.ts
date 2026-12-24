@@ -25,6 +25,10 @@ beforeAll(() => {
     'live-page',
     class extends HTMLElement {
       static observedAttributes = ['class', 'style'];
+      // The engine is not to ask the page itself.
+      override remove(): void {
+        throw new Error('own remove');
+      }
       private say(what: string): void {
         const clone = this.hasAttribute('data-stf-clone') ? '(copy)' : '';
         onCallback?.(`${this.dataset['name'] ?? '?'}${clone} ${what}`);
@@ -500,6 +504,33 @@ test('an update leaves alone what a page did to its own style before loading oth
   expect(faults(s, [first, second])).toEqual([]);
 });
 
+test.each(['other2 class', 'other2 style'])(
+  'an update draws its opening page with turns refused (%s)',
+  (from) => {
+    const s = stage(...portrait, true);
+    const next = live('other', 5);
+    const turns: boolean[] = [];
+    const rejected: string[] = [];
+    s.book.on('turnRejected', (e) => rejected.push(e.data.reason));
+    let updating = true;
+    onCallback = (label) => {
+      // Not the classes it gets as it is loaded.
+      const drawn = (next[2] as HTMLElement).classList.contains('--shown');
+      // A few: a turn that is let through makes more of them.
+      if (updating && drawn && label === from && turns.length < 3) {
+        turns.push(s.book.flipNext());
+      }
+    };
+    s.book.updateFromHtml(next);
+    updating = false;
+    expect(turns.length).toBeGreaterThan(0);
+    expect(new Set(turns)).toEqual(new Set([false]));
+    expect(rejected).toEqual(['superseded']);
+    expect(s.book.getCurrentPageIndex()).toBe(2);
+    expect(faults(s, next)).toEqual([]);
+  },
+);
+
 test('an update that destroys the engine binds no more listeners', () => {
   const s = stage(...portrait, true);
   const bound = vi.spyOn(EventTarget.prototype, 'addEventListener');
@@ -603,6 +634,31 @@ test('pages loaded from the class of a last page that stands alone are all shown
   s.book.turnToPage(5);
   settle();
   expect(faults(s, newer)).toEqual([]);
+});
+
+test('a turn from the class a page gets back as a turn ends is under way when that one is done', () => {
+  const s = stage(...landscape, true);
+  s.book.turnToPage(0);
+  settle();
+  const states: string[] = [];
+  let inner: boolean | undefined;
+  expect(s.book.flipNext()).toBe(true);
+  s.book.on('changeState', (e) => states.push(e.data.state));
+  s.book.once('flip', () => {
+    // Page 1 turned as hard as the cover on its other side, and is soft again now.
+    once('old1 class', () => {
+      if (s.pages[1]?.classList.contains('--hard')) return;
+      inner = s.book.flipNext();
+    });
+  });
+  while (inner === undefined && frames.length > 0) settle(1);
+  expect(inner).toBe(true);
+  expect([s.book.isAnimating(), s.book.getState()]).toEqual([true, 'flipping']);
+  expect(states).not.toContain('read');
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(3);
+  expect(states[states.length - 1]).toBe('read');
+  expect(faults(s, null)).toEqual([]);
 });
 
 test('a turn made while a cancelled one is undone keeps its hard pages', () => {

@@ -3,7 +3,16 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { addClass, elementOf, engineDiv, isHtml, nodeOf, queryAll, removeClass } from '../dom';
+import {
+  addClass,
+  detach,
+  elementOf,
+  engineDiv,
+  isHtml,
+  nodeOf,
+  queryAll,
+  removeClass,
+} from '../dom';
 import { foldPolygon } from '../geometry';
 import type { Point } from '../BasicTypes';
 import { foldFill } from '../Render/pageBackground';
@@ -237,9 +246,9 @@ export class Page {
       // filter on when a duplicate would otherwise be ambiguous (a strict-mode
       // `getByTestId`, say).
       copied.style.pointerEvents = 'none';
-      copied.setAttribute('aria-hidden', 'true');
-      copied.setAttribute('inert', '');
-      copied.setAttribute('data-stf-clone', '');
+      Element.prototype.setAttribute.call(copied, 'aria-hidden', 'true');
+      Element.prototype.setAttribute.call(copied, 'inert', '');
+      Element.prototype.setAttribute.call(copied, 'data-stf-clone', '');
 
       // `name` is what makes two controls one group. A checked radio joining the
       // document unchecks the reader's own, a second open <details> closes
@@ -264,7 +273,7 @@ export class Page {
 
       // Every write above can run the page's own code. If that turned the book, the
       // newer turn has made its copy already.
-      if (this.getTemporaryCopy()) copied.remove();
+      if (this.getTemporaryCopy()) detach(copied);
       else {
         this.copiedElement = copied;
         this.temporaryCopy = copy;
@@ -291,7 +300,7 @@ export class Page {
     const { copiedElement, temporaryCopy } = this;
     this.copiedElement = null;
     this.temporaryCopy = null;
-    copiedElement?.remove();
+    if (copiedElement) detach(copiedElement);
     temporaryCopy?.dispose();
   }
 
@@ -546,11 +555,6 @@ export class Page {
     this.lastEngineCss = null;
     this.lastBackground = undefined;
     this.temporaryCopy?.invalidateDrawCache();
-  }
-
-  /** On screen, before the next frame draws it. */
-  public markShown(): void {
-    addClass(this.element, '--shown');
   }
 
   public getElement(): HTMLElement {
@@ -862,9 +866,9 @@ function stillOf(source: HTMLElement): HTMLElement {
 function silence(copy: HTMLElement): void {
   if (!isHtml(copy, 'video,audio')) return;
   try {
-    copy.removeAttribute('autoplay');
-    copy.removeAttribute('src');
-    for (const source of Array.from(copy.querySelectorAll('source'))) source.remove();
+    Element.prototype.removeAttribute.call(copy, 'autoplay');
+    Element.prototype.removeAttribute.call(copy, 'src');
+    for (const source of Array.from(queryAll(copy, 'source'))) detach(source);
     (copy as HTMLMediaElement).load();
   } catch {
     // As in `stillOf`. It is about to be replaced either way.

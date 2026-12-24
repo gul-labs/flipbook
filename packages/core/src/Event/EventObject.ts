@@ -228,11 +228,12 @@ export abstract class EventObject {
   private deferDepth = 0;
 
   /**
-   * The last error a listener threw out of {@link EventObject.trigger}. It is
-   * how a caller that catches tells a consumer's `PageFlipError` from one of the
-   * engine's own: by identity, since a listener may throw any code.
+   * What listeners threw out of {@link EventObject.trigger}. It is how a caller
+   * that catches tells a consumer's `PageFlipError` from one of the engine's own:
+   * by identity, since a listener may throw any code. All of them: a turn makes
+   * more than one announcement, and it is the first error that reaches the caller.
    */
-  protected listenerError: unknown = null;
+  protected readonly listenerErrors = new WeakSet<object>();
 
   /**
    * E4: the event name is constrained to `FlipbookEventMap`.
@@ -427,7 +428,6 @@ export abstract class EventObject {
 
   protected clearListeners(): void {
     this.events.clear();
-    this.listenerError = null;
   }
 
   /** True when at least one listener is registered for `name`. */
@@ -523,7 +523,7 @@ export abstract class EventObject {
       return;
     }
 
-    this.listenerError = errors[0];
+    if (errors[0] instanceof Error) this.listenerErrors.add(errors[0]);
     throwFirst(errors);
   }
 }

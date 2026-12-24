@@ -11,7 +11,7 @@
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { PageFlip, type FlipOptions } from '@gullabs/flipbook-core';
+import { PageFlip, PageFlipError, type FlipOptions } from '@gullabs/flipbook-core';
 import { installPointerCaptureShims, makeHtmlBook, sizeElement } from './html-book-fixture';
 
 let frames: Array<(time: number) => void> = [];
@@ -30,6 +30,18 @@ const settle = (limit = 400): void => {
       } catch (error: unknown) {
         seen.push(error);
       }
+    }
+  }
+};
+
+/** Time goes by. A browser reports what a timer throws, too, and goes on. */
+const wait = (ms: number): void => {
+  const end = Date.now() + ms;
+  while (Date.now() < end || vi.getTimerCount() > 0) {
+    try {
+      vi.advanceTimersByTime(Math.max(end - Date.now(), 1));
+    } catch (error: unknown) {
+      seen.push(error);
     }
   }
 };
@@ -58,6 +70,8 @@ afterEach(() => {
   vi.useRealTimers();
   document.body.replaceChildren();
 });
+
+type Layout = Partial<FlipOptions> & { hostWidth?: number };
 
 type Stage = { book: PageFlip; host: HTMLElement; left: number; width: number };
 
@@ -92,7 +106,7 @@ const drag = (s: Stage, to: number, end: string): void => {
     send(s, 'pointermove', px(s, at));
     settle(1);
   }
-  vi.advanceTimersByTime(1000);
+  wait(1000);
   send(s, end, px(s, to));
 };
 
@@ -184,7 +198,7 @@ const operations: Record<string, (s: Stage) => void> = {
     muted = true;
     book.turnToPage(6);
     muted = false;
-    book.updateFromHtml(pagesOf(book).slice(0, 4));
+    book.updateFromHtml(pagesOf(book).slice(0, 5));
   },
   'the same pages during a drag': (s) => {
     send(s, 'pointerdown', px(s, 0.9));
@@ -213,10 +227,16 @@ const events = [
 /** One run, with a listener that throws at announcement number `at`. */
 function run(
   operation: (s: Stage) => void,
-  options: Partial<FlipOptions>,
-  at: number,
-  raise: (book: PageFlip) => void,
-): { names: string[]; page: number; visited: number[]; wrong: string[] } {
+  options: Layout,
+  at: number | readonly number[],
+  raise: (book: PageFlip, nth: number) => void,
+): {
+  orientation: string;
+  names: string[];
+  page: number;
+  visited: number[];
+  wrong: string[];
+} {
   frames = [];
   seen.length = 0;
   const { book, host, destroy } = makeHtmlBook({
@@ -229,7 +249,8 @@ function run(
   book.turnToPage(2);
   settle();
   const rect = book.getBoundsRect();
-  const portrait = book.getOrientation() === 'portrait';
+  const orientation = book.getOrientation();
+  const portrait = orientation === 'portrait';
   const s = {
     book,
     host,
@@ -241,13 +262,15 @@ function run(
   const visited = [start];
   book.on('flip', (e) => visited.push(e.data.page));
   const thrown: unknown[] = [];
+  // What the checks below set off is not part of the operation.
+  let over = false;
   for (const name of events) {
     book.on(name, () => {
       if (muted) return;
       names.push(name);
-      if (names.length - 1 !== at) return;
+      if (over || ![at].flat().includes(names.length - 1)) return;
       try {
-        raise(book);
+        raise(book, thrown.length);
       } catch (error: unknown) {
         thrown.push(error);
         throw error;
@@ -260,11 +283,13 @@ function run(
     seen.push(error);
   }
   settle();
+  wait(1);
   const total = names.length;
+  over = true;
   const page = book.getCurrentPageIndex();
   const wrong: string[] = [];
   // Inside a jump a turn asked for is refused, not an error: then there is none.
-  if (at >= 0 && (seen.length !== thrown.length || seen[0] !== thrown[0])) {
+  if (at !== -1 && (seen.length !== thrown.length || seen[0] !== thrown[0])) {
     wrong.push(`${seen.length} errors: ${seen.map(String).join()}`);
   }
 
@@ -291,15 +316,44 @@ function run(
 
   book.turnToPage(2);
   settle();
-  vi.advanceTimersByTime(1000);
+  wait(1000);
   swipe(s, 0.9, 0.3);
   settle();
   if (book.getCurrentPageIndex() === start) wrong.push('no longer turns by swipe');
   rest('after a swipe');
   names.length = total;
   destroy();
-  return { names, page, visited, wrong };
+  return { orientation, names, page, visited, wrong };
 }
+
+test('of two errors in one instant turn the first reaches the caller, and the turn stands', () => {
+  for (const turn of ['flipNext', 'flipPrev'] as const) {
+    const { book, destroy } = makeHtmlBook({ pageCount: 6, flippingTime: 0 });
+    book.turnToPage(2);
+    const first = new PageFlipError('mine', 'FLIP_SETUP');
+    const second = new TypeError('host');
+    const rejected: unknown[] = [];
+    book.on('turnRejected', (e) => rejected.push(e.data));
+    book.once('flip', () => {
+      throw first;
+    });
+    book.on('changeState', (e) => {
+      if (e.data.state === 'read') throw second;
+    });
+    let caught: unknown;
+    try {
+      book[turn]();
+    } catch (error: unknown) {
+      caught = error;
+    }
+    expect(caught).toBe(first);
+    expect(rejected).toEqual([]);
+    expect(book.getCurrentPageIndex()).toBe(turn === 'flipNext' ? 3 : 1);
+    expect(book.getState()).toBe('read');
+    expect(() => vi.advanceTimersByTime(1)).toThrow(second);
+    destroy();
+  }
+});
 
 test('a press is over with its release: another one, on its own, is no swipe', () => {
   const { book, host, destroy } = makeHtmlBook({
@@ -392,13 +446,14 @@ test('updateSettings puts every setting in force, whatever a listener throws', (
   destroy();
 });
 
-const layouts: Record<string, Partial<FlipOptions>> = {
+const layouts: Record<string, Layout> = {
   portrait: { usePortrait: true },
-  landscape: { usePortrait: true, width: 200 },
+  landscape: { usePortrait: true, hostWidth: 400 },
   'portrait, instant': { usePortrait: true, flippingTime: 0 },
   'landscape, hard covers': { usePortrait: false, hardCovers: true },
 };
-const raised: Record<string, (book: PageFlip) => void> = {
+type Raise = (book: PageFlip, nth: number) => void;
+const raised: Record<string, Raise> = {
   'an engine error': (book) => book.turnToPage(99),
   'an error of its own': () => {
     throw new TypeError('host');
@@ -410,10 +465,21 @@ for (const [layout, options] of Object.entries(layouts)) {
     test.each(Object.entries(operations))('%s', (_name, operation) => {
       const quiet = run(operation, options, -1, () => undefined);
       expect(quiet.wrong).toEqual([]);
+      expect(layout).toContain(quiet.orientation);
       const failed: string[] = [];
-      for (const [kind, raise] of Object.entries(raised)) {
-        quiet.names.forEach((event, at) => {
-          const { wrong, page, names } = run(operation, options, at, raise);
+      const [engine, own] = Object.values(raised) as [Raise, Raise];
+      const cases: Array<[string, Raise, number]> = [
+        ...Object.entries(raised).map(
+          ([kind, raise]) => [kind, raise, 1] as [string, Raise, number],
+        ),
+        // At this announcement and the next: it is the first that has to arrive.
+        ['an engine error, then its own', (book, nth) => (nth === 0 ? engine : own)(book, nth), 2],
+        ['its own, then an engine error', (book, nth) => (nth === 0 ? own : engine)(book, nth), 2],
+      ];
+      for (const [kind, raise, count] of cases) {
+        quiet.names.slice(count - 1).forEach((event, at) => {
+          const ats = count === 1 ? at : [at, at + 1];
+          const { wrong, page, names } = run(operation, options, ats, raise);
           // Once its pages go in, a load ends as it should. An error from the turn
           // it drops (`changeState`) comes before that, and there is no load.
           const inside = at > quiet.names.lastIndexOf('changeState');

@@ -53,6 +53,11 @@ export function queryAll(root: Element, selector: string): Iterable<Element> {
   return Element.prototype.querySelectorAll.call(root, selector);
 }
 
+/** `remove`, for the same reason. The page's own code runs, but nothing it throws gets here. */
+export function detach(element: Element): void {
+  Element.prototype.remove.call(element);
+}
+
 /**
  * Whether this is the HTML element the selector names. A tag name alone also
  * matches in an SVG, MathML or other XML subtree, where `<select>` or `<video>` is

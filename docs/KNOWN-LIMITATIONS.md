@@ -43,6 +43,15 @@ Binding-owned host wrappers would be cleaner but break DOM-selector consumers
 `position` / `left` / `top` / `width` / `height` / `clip-path` on the root.
 See also [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
 
+### Members of its own that a page must not have
+
+The engine adds, moves, copies and removes a page with the DOM's own methods, so a
+form page with a field named `remove`, or a custom element with a `matches` of its
+own, works. `classList`, `style`, `dataset` and `cloneNode` it does use from the
+page itself, as 3.2.3 did. `cloneNode` may be the page's own on purpose, and going
+past the page for the others would add work to every frame of a turn. A page that
+hides one of them behind something else cannot be used.
+
 ### Reading order after a reorder in Safari
 
 When `updateFromHtml` gets pages that are already in the book in another order,

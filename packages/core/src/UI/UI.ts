@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { addClass, engineDiv, isElement, nodeOf } from '../dom';
+import { addClass, detach, engineDiv, isElement, nodeOf } from '../dom';
 import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
 import { finishAll } from '../Event/EventObject';
@@ -494,7 +494,7 @@ export class UI {
       (node) => !!node && nodeOf(node, 'parentNode') === parent,
     );
 
-    parent.insertBefore(item, anchor ?? null);
+    Node.prototype.insertBefore.call(parent, item, anchor ?? null);
   }
 
   /**
@@ -649,7 +649,7 @@ export class UI {
           // may well keep and reuse it, and a detached node still carrying
           // `position:absolute` and a `clip-path` is the same U1 failure as one
           // handed back by `clear()`.
-          if (this.undress(previous, original)) previous.remove();
+          if (this.undress(previous, original)) detach(previous);
           if (this.app[LOAD_GENERATION] !== generation) return;
         }
       }

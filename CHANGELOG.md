@@ -18,9 +18,13 @@ All notable changes to this monorepo will be documented in this file.
 - **Tab and screen-reader order** after `updateFromHtml`. In browsers with `moveBefore` (Chromium) it always follows the page order, without reloading iframes or losing focus. In browsers without it (Safari) it does when an update only adds or removes pages. When an update there changes the order of pages that stay in the book, the book shows and turns the new order, but Tab and screen readers do not follow it, and pages added by the same update can be out of place for them too.
 - **Pages handed back during a turn.** `clear()` or `destroy()` while a page turned beside a hard one left the engine's `--hard` or `--soft` class on it. Pages now come back without it. A page handed back at any time has the `--hard` or `--soft` you wrote on it, and so has a page loaded again after an interrupted turn, as after a first load; in 3.2.3 the engine removed yours as well.
 - **Turns to a page from a custom element's own callback.** `flipToPage` threw `INVALID_SPREAD` when a page loaded other pages, or cleared or destroyed the book, as the turn changed its class. A turn a page asked for while `updateFromHtml` or `loadFromHTML` was still showing the new pages could be reported on the wrong page.
-- **Pages with unusual members.** A page that is itself a form with a field named `matches`, or a custom element that throws from its own members, no longer stops a turn, and no longer leaves the book without pointer input after an update. A form with a field named `children` keeps the choice of every `<select>` while its page turns.
+- **Pages with unusual members.** A page that is itself a form with a field named `matches` or `remove`, or a custom element whose own members throw, no longer stops a turn, no longer leaves the book without pointer input after an update, and can be removed and handed back like any other. Its `classList`, `style`, `dataset` and `cloneNode` still have to be the DOM's or work like them (`docs/KNOWN-LIMITATIONS.md`). A form with a field named `children` keeps the choice of every `<select>` while its page turns.
 - **Focus after `updateFromHtml`.** A field on a page that stays on screen lost the focus one frame after the update. It now keeps it.
 - **Books in a shadow root or an iframe** get their styles without extra setup, ahead of your own `<style>` in a shadow root so that yours win, and buttons, links and video in a book in an iframe work as in any other book.
+
+- **`updateFromHtml` from a `requestAnimationFrame` or `ResizeObserver` callback** no longer paints one frame without the opening pages: they are sized and placed before the update returns. In 3.2.3 that frame was blank.
+- **A host inside an SVG or XML document** no longer leaves a dead style element that kept later books unstyled.
+- **Two listeners that both throw.** The first error reaches the caller and the second is reported as uncaught; the second used to replace the first.
 
 ### Fixed — React binding
 
@@ -34,7 +38,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **72.83 kB raw / 18.67 kB brotli / 21.01 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.3 kB raw and 1.51 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
+- The HTML engine is **73.07 kB raw / 18.71 kB brotli / 21.10 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.5 kB raw and 1.55 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
 
 ## 3.2.3
 

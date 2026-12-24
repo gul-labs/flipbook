@@ -463,6 +463,83 @@ test('FB-D9: a load from the class callback of a page being loaded wins', async 
   expect(await order(page)).toEqual(['six0', 'six1', 'six2', 'six3', 'six4', 'six5']);
 });
 
+test('FB-D6: a page with members of its own turns, is dropped and is handed back', async ({
+  page,
+}) => {
+  await mountBook(page, { pages: ['a', 'b', 'c'], options: { flippingTime: 100 } });
+  const result = await page.evaluate(async () => {
+    const { flipbook } = window as unknown as Fixture;
+    const Engine = flipbook.constructor as typeof PageFlip;
+    flipbook.destroy();
+    const names = ['remove', 'insertBefore', 'setAttribute', 'removeAttribute', 'matches'];
+    customElements.define('own-members', class extends HTMLElement {});
+    for (const name of [
+      ...names,
+      'querySelectorAll',
+      'parentNode',
+      'parentElement',
+      'nextSibling',
+    ]) {
+      Object.defineProperty(customElements.get('own-members')?.prototype, name, {
+        get(this: HTMLElement) {
+          return Element.prototype.querySelector.call(this, 'button');
+        },
+      });
+    }
+    // As a form's fields do.
+    const form = document.createElement('form');
+    form.innerHTML = names.map((name) => `<input name="${name}">`).join('');
+    const custom = document.createElement('own-members');
+    custom.innerHTML = '<button>x</button>';
+    const out: unknown[] = [];
+    for (const odd of [form, custom]) {
+      // The engine gives the host itself a width of 100%.
+      const narrow = document.body.appendChild(document.createElement('div'));
+      narrow.style.width = '300px';
+      const home = narrow.appendChild(document.createElement('section'));
+      const others = [1, 2, 3].map(() => document.createElement('div'));
+      home.append(odd, ...others);
+      const book = new Engine(home, {
+        width: 300,
+        height: 400,
+        sizing: 'fixed',
+        usePortrait: true,
+        flippingTime: 100,
+      });
+      const inHome = () => Array.from(home.children).indexOf(odd);
+      book.loadFromHTML([odd, ...others]);
+      const portrait = book.getOrientation();
+      const turned = book.flipNext();
+      const copies = home.querySelectorAll('[data-stf-clone]').length;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      const after = [book.getState(), book.getCurrentPageIndex()];
+      const left = home.querySelectorAll('[data-stf-clone]').length;
+      book.clear();
+      const cleared = [document.contains(odd), book.getBlockElement().contains(odd), inHome() >= 0];
+      book.loadFromHTML([odd, ...others]);
+      book.updateFromHtml(others);
+      const dropped = document.contains(odd);
+      home.prepend(odd);
+      book.loadFromHTML([odd, ...others]);
+      book.destroy();
+      out.push({ portrait, turned, copies, after, left, cleared, dropped, home: inHome() });
+      narrow.remove();
+    }
+    return out;
+  });
+  const fine = {
+    portrait: 'portrait',
+    turned: true,
+    copies: 1,
+    after: ['read', 1],
+    left: 0,
+    cleared: [true, false, true],
+    dropped: false,
+    home: 0,
+  };
+  expect(result).toEqual([fine, fine]);
+});
+
 test('FB-D6: no page content stops a portrait turn', async ({ page }) => {
   const names = ['matches', 'namespaceURI', 'scrollTop', 'scrollLeft', 'style', 'parentElement'];
   // A form's fields shadow the form's own members.
@@ -583,4 +660,188 @@ test('FB-D6: a booking form keeps its choices, and can be a page itself', async 
     return { copied, turned: w.flipbook.flipNext(), again: w.flipbook.flipNext() };
   });
   expect(result).toEqual({ copied: [2, 1], turned: true, again: true });
+});
+
+/** What each visible page looks like, read just after a frame has been painted. */
+type Painted = { id: string; left: number; width: number; height: number }[];
+
+for (const caller of ['requestAnimationFrame', 'ResizeObserver'] as const) {
+  for (const pages of ['new', 'one more in front', 'same'] as const) {
+    test(`FB-D5: an update made in a ${caller} callback paints the pages in place (${pages})`, async ({
+      page,
+    }) => {
+      await mountBook(page, { pages: ['a', 'b', 'c', 'd'], hostWidth: 600 });
+      const [painted, later] = await page.evaluate(
+        async ({ caller, pages }) => {
+          const { flipbook } = window as unknown as Fixture;
+          const frame = () =>
+            new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
+          const block = flipbook.getBlockElement();
+          const look = (): Painted =>
+            Array.from(block.querySelectorAll('.stf__item'))
+              .filter((leaf) => getComputedStyle(leaf).visibility === 'visible')
+              .map((leaf) => {
+                const { left, width, height } = leaf.getBoundingClientRect();
+                return { id: leaf.id, left, width, height };
+              });
+          const fresh = (count: number) =>
+            Array.from({ length: count }, (_, i) => {
+              const leaf = document.createElement('div');
+              leaf.id = `n${i}`;
+              leaf.textContent = 'new';
+              return leaf;
+            });
+          const old = ['p0', 'p1', 'p2', 'p3'].map(
+            (id) => document.getElementById(id) as HTMLElement,
+          );
+          const next = {
+            new: () => fresh(4),
+            'one more in front': () => [...fresh(1), ...old],
+            same: () => old,
+          }[pages]();
+          await frame();
+          await frame();
+          const painted = await new Promise<Painted>((resolve) => {
+            const update = () => {
+              flipbook.updateFromHtml(next);
+              // A message is handled after this frame is painted, before the next.
+              const { port1, port2 } = new MessageChannel();
+              port1.onmessage = () => resolve(look());
+              port2.postMessage(0);
+            };
+            if (caller === 'requestAnimationFrame') {
+              requestAnimationFrame(update);
+              return;
+            }
+            const box = document.body.appendChild(document.createElement('div'));
+            let calls = 0;
+            const observer = new ResizeObserver(() => {
+              calls += 1;
+              if (calls === 1) {
+                box.style.width = '50px';
+                return;
+              }
+              observer.disconnect();
+              update();
+            });
+            observer.observe(box);
+          });
+          await frame();
+          await frame();
+          return [painted, look()] as const;
+        },
+        { caller, pages },
+      );
+      expect(painted).toHaveLength(2);
+      expect(painted.map(({ width, height }) => [width, height])).toEqual([
+        [300, 400],
+        [300, 400],
+      ]);
+      expect(painted).toEqual(later);
+    });
+  }
+}
+
+/** The book is on its last spread, and the update leaves it fewer pages, so it says `flip`. */
+for (const turn of [false, true]) {
+  const name = turn ? ', and a listener turns the book' : '';
+  test(`FB-D5: a shorter book from a requestAnimationFrame callback is in place and keeps the focus${name}`, async ({
+    page,
+  }) => {
+    const field = '<input>';
+    await mountBook(page, {
+      pages: [field, field, field, field, field, field],
+      options: { flippingTime: 5000 },
+      hostWidth: 600,
+    });
+    const result = await page.evaluate(async (turn) => {
+      const { flipbook } = window as unknown as Fixture;
+      const frames = async (count: number) => {
+        for (let i = 0; i < count; i++) await new Promise((r) => requestAnimationFrame(r));
+      };
+      const leaf = (id: string) => document.getElementById(id) as HTMLElement;
+      const fresh = leaf('p4').cloneNode(true) as HTMLElement;
+      fresh.id = 'new';
+      fresh.removeAttribute('class');
+      fresh.removeAttribute('style');
+      flipbook.turnToPage(4);
+      await frames(3);
+      const input = leaf('p5').querySelector('input') as HTMLInputElement;
+      input.focus();
+      let turned: boolean | null = null;
+      flipbook.once('flip', () => {
+        if (turn) turned = flipbook.flipPrev();
+      });
+      const painted = await new Promise((resolve) =>
+        requestAnimationFrame(() => {
+          flipbook.updateFromHtml([leaf('p0'), leaf('p1'), fresh, leaf('p5')]);
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = () =>
+            resolve(
+              [fresh, leaf('p5')].map((el) => {
+                const { width, height } = el.getBoundingClientRect();
+                return [getComputedStyle(el).visibility, width, height];
+              }),
+            );
+          port2.postMessage(0);
+        }),
+      );
+      await frames(4);
+      return {
+        painted,
+        index: flipbook.getCurrentPageIndex(),
+        turned,
+        turning: flipbook.isAnimating(),
+        focused: document.activeElement === input,
+      };
+    }, turn);
+    expect(result).toEqual({
+      painted: [
+        ['visible', 300, 400],
+        ['visible', 300, 400],
+      ],
+      index: 2,
+      turned: turn ? true : null,
+      turning: turn,
+      focused: true,
+    });
+  });
+}
+
+test('FB-D7: a book in an SVG document leaves the styles of the next book alone', async ({
+  page,
+}) => {
+  await mountBook(page, { pages: ['a', 'b'], hostWidth: 600 });
+  const result = await page.evaluate(() => {
+    const { flipbook } = window as unknown as Fixture;
+    const Engine = flipbook.constructor as typeof PageFlip;
+    flipbook.destroy();
+    document.querySelectorAll('style[data-gullabs-flipbook]').forEach((sheet) => sheet.remove());
+    const pages = () => [document.createElement('div'), document.createElement('div')];
+    const xml = new DOMParser().parseFromString(
+      '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject>' +
+        '<div xmlns="http://www.w3.org/1999/xhtml" id="host"/>' +
+        '<div xmlns="http://www.w3.org/1999/xhtml" id="shadowed"/></foreignObject></svg>',
+      'image/svg+xml',
+    );
+    const inside = new Engine(xml.getElementById('host') as HTMLElement, {
+      width: 200,
+      height: 300,
+    });
+    inside.loadFromHTML(pages());
+    const root = (xml.getElementById('shadowed') as HTMLElement).attachShadow({ mode: 'open' });
+    const shadowed = root.appendChild(document.createElement('div'));
+    new Engine(shadowed, { width: 200, height: 300 }).loadFromHTML(pages());
+    const host = document.body.appendChild(document.createElement('div'));
+    const book = new Engine(host, { width: 200, height: 300 });
+    book.loadFromHTML(pages());
+    const block = getComputedStyle(book.getBlockElement());
+    return {
+      loaded: inside.getPageCount(),
+      inShadow: root.querySelector('style') instanceof HTMLStyleElement,
+      position: block.position,
+      sheets: document.head.querySelectorAll('style[data-gullabs-flipbook]').length,
+    };
+  });
+  expect(result).toEqual({ loaded: 2, inShadow: true, position: 'absolute', sheets: 1 });
 });
