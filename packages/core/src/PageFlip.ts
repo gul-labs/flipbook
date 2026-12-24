@@ -393,6 +393,10 @@ export class PageFlip extends EventObject {
    * Update the render area. Re-show current page.
    */
   public update(): void {
+    // As it does nothing once destroyed, nor while that is under way: a page's own
+    // code can ask for it as the page is handed back.
+    if (this.destroyed) return;
+
     this.render?.update();
     this.pages?.show();
   }

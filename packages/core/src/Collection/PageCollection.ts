@@ -494,7 +494,7 @@ export class PageCollection {
     const spreadIndex = this.getSpreadIndexByPage(pageNum);
     if (spreadIndex !== null) {
       this.currentSpreadIndex = spreadIndex;
-      this.showSpread();
+      this.showSpread(pageNum);
     }
   }
 
@@ -523,13 +523,19 @@ export class PageCollection {
 
   /** How many times a spread has been shown. */
   private shows = 0;
-  /** The page being shown, until it is the current one. A resize meanwhile is not to undo a jump. */
+  /**
+   * The page being shown, until its spread is the current one: a resize meanwhile is
+   * not to undo a jump. The page asked for, not the head of its spread, which can be
+   * another page once the book is in the other orientation.
+   */
   private arriving: number | null = null;
 
   /**
    * Show current spread
+   *
+   * @param {number} target - The page it is shown for, if not its head
    */
-  private showSpread(): void {
+  private showSpread(target?: number): void {
     const spreadIndex = this.currentSpreadIndex;
     const spread = at(this.getSpread(), spreadIndex);
     // The class a page gets below can run its own code. If that loaded other
@@ -543,7 +549,7 @@ export class PageCollection {
     // `rtl` the same index is the RIGHT leaf, and a side-shaped name would
     // invite someone to "correct" `currentPageIndex` to match the side.
     const headIdx = at(spread, 0);
-    this.arriving = headIdx;
+    this.arriving = target ?? headIdx;
 
     // X2 / RTL mirroring. This is the ONLY reading-direction-dependent branch
     // in the engine, and it is deliberately the only one.

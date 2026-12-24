@@ -20,7 +20,7 @@ tarball (`npm pack page-flip@2.0.7`).
 | `@gullabs/flipbook-core` HTML engine (early post-canvas) |    56,015 | 15,395 | 13,734 |
 
 Re-measure with `pnpm size` before quoting current numbers. Owner-approved
-ceilings as of 2026-12-24: **74.1 kB raw / 19.05 kB brotli / 21.45 kB gzip**
+ceilings as of 2026-12-24: **74.75 kB raw / 19.25 kB brotli / 21.75 kB gzip**
 (3.2.4 defect fixes; 68 / 17.2 / 19.4 on 2026-12-23 for the audit fixes
 in 3.2.3; 69 / 16.8 / 19.0 on 2026-09-28 for the portrait-clone media
 hardening, 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /

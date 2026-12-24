@@ -881,6 +881,80 @@ describe('a page that goes from one book to another', () => {
     b.destroy();
   });
 
+  describe.each(['the same copy', 'another copy'])('of %s of the engine', (engine) => {
+    /** A book with the pages of a section, and one of the other copy that has none. */
+    const pair = async (count: number) => {
+      let Engine = PageFlip;
+      if (engine === 'another copy') {
+        vi.resetModules();
+        ({ PageFlip: Engine } = await import('@gullabs/flipbook-core'));
+        expect(Engine).not.toBe(PageFlip);
+      }
+      const { book: a } = stage(false, false, false);
+      const section = document.createElement('section');
+      const pages = live('a', count);
+      const field = document.createElement('input');
+      pages[1]?.append(field);
+      section.append(...pages);
+      document.body.append(section);
+      return { a, b: beside(Engine), section, pages, field };
+    };
+    const names = (parent: Element): string[] =>
+      Array.from(parent.children, (page) => (page as HTMLElement).dataset['name'] ?? '').filter(
+        Boolean,
+      );
+
+    const gives = {
+      update: (book: PageFlip) => book.updateFromHtml([]),
+      clear: (book: PageFlip) => book.clear(),
+      destroy: (book: PageFlip) => book.destroy(),
+    };
+    const takes = ['updateFromHtml', 'loadFromHTML'] as const;
+    const cases = (Object.keys(gives) as (keyof typeof gives)[]).flatMap((give) =>
+      takes.flatMap((take) =>
+        // Only an update takes a page out without putting it back.
+        ['style', ...(give === 'update' ? ['disconnected'] : [])].map(
+          (when) => [give, take, when] as const,
+        ),
+      ),
+    );
+    test.each(cases)('all taken at a %s, by %s, from %s', async (give, take, when) => {
+      const { a, b, section, pages, field } = await pair(4);
+      a.loadFromHTML(pages);
+      b.loadFromHTML(live('b', 2));
+      settle();
+      once(`a0 ${when}`, () => b[take](pages));
+      gives[give](a);
+      expect(onCallback).toBeNull();
+      settle();
+      expect(names(b.getBlockElement())).toEqual(['a0', 'a1', 'a2', 'a3']);
+      expect(field.isConnected).toBe(true);
+      expect(b.flipNext()).toBe(true);
+      settle();
+      expect(shown(b)).toEqual(['a1']);
+      a.destroy();
+      expect(names(b.getBlockElement())).toHaveLength(4);
+      b.destroy();
+      // One that its first book had let go of came from nowhere.
+      const back = ['a0', 'a1', 'a2', 'a3'].slice(when === 'disconnected' ? 1 : 0);
+      expect(names(section)).toEqual(back);
+      expect(pages.map((page) => page.className + page.style.cssText).join('')).toBe('');
+    });
+
+    test('go back in the order they were in', async () => {
+      const { a, b, section, pages } = await pair(6);
+      const caption = document.createElement('p');
+      caption.dataset['name'] = 'caption';
+      section.append(caption);
+      a.loadFromHTML(pages.slice(1));
+      b.loadFromHTML(pages.slice(0, 1));
+      b.updateFromHtml([...pages]);
+      a.destroy();
+      b.destroy();
+      expect(names(section)).toEqual(['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'caption']);
+    });
+  });
+
   /** Two books, the pages of the first from a section of the host, a field on the first page. */
   const twoBooks = () => {
     const { book: a } = stage(false, false, false);
@@ -1098,8 +1172,12 @@ test('the right page is not hidden again when the left one repeats the update', 
 });
 
 /** A book that is `width` wide, which `resize` changes. */
-const sized = (width: number, pages: HTMLElement[]): { s: Stage; resize: (to: number) => void } => {
-  const s = stage(false, true, false);
+const sized = (
+  width: number,
+  pages: HTMLElement[],
+  hardCovers = false,
+): { s: Stage; resize: (to: number) => void } => {
+  const s = stage(hardCovers, true, false);
   const resize = (to: number): void => {
     sizeElement(s.host, to, 300);
     if (s.book.isReady()) sizeElement(s.book.getBlockElement(), to, 300);
@@ -1131,6 +1209,50 @@ test('an update draws the right page as the book is by then, not as it began', (
   settle();
   expect(faults({ ...s, pages }, pages)).toEqual([]);
 });
+
+test('an update of a book in another size, from a page it hands back as it is destroyed', () => {
+  const { s, resize } = sized(500, live('a', 4));
+  let error: unknown = 'not asked';
+  once('a0 class', () => {
+    resize(390);
+    try {
+      s.book.update();
+      error = null;
+    } catch (thrown: unknown) {
+      error = thrown;
+    }
+  });
+  s.book.destroy();
+  expect(error).toBeNull();
+  expect(faults(s, 'gone')).toEqual([]);
+});
+
+const jumps = [
+  // The second page of a spread in landscape.
+  [500, 390, false, 3, [3]],
+  [500, 390, true, 2, [2]],
+  [390, 500, false, 3, [2, 3]],
+  [390, 500, true, 2, [1, 2]],
+] as const;
+test.each(jumps)(
+  'a resize from %i to %i on a jump, hard covers %s, shows page %i',
+  (from, to, hardCovers, page, spread) => {
+    const { s, resize } = sized(from, live('a', 6), hardCovers);
+    const flips: number[] = [];
+    s.book.on('flip', (e) => flips.push(e.data.page));
+    once(`a${page} class`, () => {
+      resize(to);
+      s.book.update();
+    });
+    s.book.turnToPage(page);
+    expect(onCallback).toBeNull();
+    settle();
+    expect(s.book.getOrientation()).toBe(to === 500 ? 'landscape' : 'portrait');
+    expect(s.book.getVisiblePages()).toEqual(spread);
+    expect(flips).toEqual([spread[0]]);
+    expect(faults(s, s.pages)).toEqual([]);
+  },
+);
 
 const nested = ['a resize', 'another reading direction'] as const;
 describe.each(nested)('%s from the class a page gets as it is shown', (by) => {

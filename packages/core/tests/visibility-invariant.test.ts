@@ -14,7 +14,7 @@
  */
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest';
-import { PageFlip, PageFlipError } from '@gullabs/flipbook-core';
+import { PageFlip, type PageFlipError } from '@gullabs/flipbook-core';
 
 const FIRST = 0;
 const SEEDS = 2000;
@@ -23,6 +23,9 @@ const RARE = [
   5531, 7287, 10344, 11524, 1100240, 1303616, 1404182, 1602247, 1905681, 2005456, 2348272, 2411697,
   3132087,
 ];
+
+/** What a destroyed book refuses with an error. The rest does nothing, or says no. */
+const REFUSED = ['jump', 'flip', 'clear'];
 
 /** How often each request is made. */
 const weights = {
@@ -120,8 +123,8 @@ const randomFrom = (seed: number) => (): number => {
   return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
 };
 
-/** Run one seed, and say what is wrong. */
-function wrongWith(seed: number): string | null {
+/** Run one seed, with a book of each engine, and say what is wrong. */
+function wrongWith(seed: number, engines: (typeof PageFlip)[]): string | null {
   const random = randomFrom(seed);
   const below = (n: number): number => Math.floor(random() * n);
   const chance = (p: number): boolean => random() < p;
@@ -150,13 +153,13 @@ function wrongWith(seed: number): string | null {
       return page;
     });
   const hosts: HTMLElement[] = [];
-  const books = [0, 1].map(() => {
+  const books = engines.map((Engine) => {
     const host = document.createElement('div');
     host.className = 'wild-host';
     widths.set(host, chance(0.5) ? 500 : 390);
     hosts.push(host);
     document.body.append(host);
-    const book = new PageFlip(host, {
+    const book = new Engine(host, {
       width: 200,
       height: 300,
       sizing: 'fixed',
@@ -208,13 +211,19 @@ function wrongWith(seed: number): string | null {
     const count = gone ? 0 : book.getPageCount();
     if (depth === 0) had = books.map(pagesOf);
     const say = (what: string): void => void log.push(`${'>'.repeat(depth)}${which}.${what}`);
+    /** Whether the other book has it now, and did not before. */
     const give = (page: HTMLElement): void => {
       // Unless the first is to have it again.
       if (wants[which]?.includes(page) || other.isDestroyed()) return;
       const pages = [page, ...without(pagesOf(other), [page, ...(wants[which] ?? [])])];
       wants[1 - which] = pages;
+      const inOther = (): boolean =>
+        !other.isDestroyed() &&
+        pagesOf(other).includes(page) &&
+        page.parentElement === other.getBlockElement();
+      const before = inOther();
       other.updateFromHtml(pages);
-      if (!other.isDestroyed() && pagesOf(other).includes(page)) tally('page that changed books');
+      if (!before && inOther()) tally(`page that changed books by ${name}`);
     };
     const ask: Record<string, () => void> = {
       update: () => {
@@ -283,8 +292,12 @@ function wrongWith(seed: number): string | null {
     } catch (error: unknown) {
       // What a book says that is gone, or that has no pages. From any other book, or
       // for any other reason, it is a defect.
-      const code = error instanceof PageFlipError ? error.code : '';
-      if (code === 'DESTROYED' && gone) return;
+      // The name, not the class: the other copy of the engine has its own.
+      const code =
+        error instanceof Error && error.name === 'PageFlipError'
+          ? (error as PageFlipError).code
+          : '';
+      if (code === 'DESTROYED' && gone && REFUSED.includes(name)) return;
       const absent = { jump: 'INVALID_PAGE', flip: 'PAGE_NOT_IN_SPREAD' }[name];
       if (code === absent && !gone && count === 0) return;
       wrong.push(`${name} threw ${String(error)}`);
@@ -298,6 +311,7 @@ function wrongWith(seed: number): string | null {
     if (depth >= 2 || left === 0 || !chance(copy ? 0.3 : 0.08)) return;
     left--;
     depth++;
+    tally(copy ? 'callback of a copy' : 'callback of a page');
     const from = copy && chance(0.7) ? turns : weights;
     operate(pick(from));
     // As in: drop what is going on, and ask for something else.
@@ -400,28 +414,43 @@ function wrongWith(seed: number): string | null {
   return wrong.length > 0 ? `seed ${seed}: ${wrong.join('; ')}\n  ${log.join('\n  ')}` : null;
 }
 
-test('a book at rest shows the pages it says, whatever its pages do', () => {
-  const failed: string[] = [];
-  did.clear();
-  const seeds = [...Array.from({ length: SEEDS }, (_, i) => FIRST + i), ...RARE];
-  for (const seed of seeds) {
-    const wrong = wrongWith(seed);
-    if (wrong !== null) failed.push(wrong);
-  }
-  expect(`${failed.length} of ${seeds.length}\n${failed.slice(0, 5).join('\n')}`).toBe(
-    `0 of ${seeds.length}\n`,
-  );
-  if (SEEDS < 2000) return;
-  // About half of what they do today. Below that they no longer test what they say.
-  const least: Record<string, number> = {
-    'book 0': 9000,
-    'book 1': 9000,
-    'page that changed books': 1100,
-    'turn of a copy': 290,
-  };
-  for (const [name, weight] of Object.entries(weights)) {
-    for (const depth of [0, 1, 2]) least[`${name} at depth ${depth}`] = 200 * weight;
-  }
-  const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
-  expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
-}, 60_000);
+const engines = ['the same copy', 'two copies'] as const;
+test.each(engines)(
+  'a book at rest shows the pages it says, whatever its pages do: %s of the engine',
+  async (copies) => {
+    const pair = [PageFlip, PageFlip];
+    if (copies === 'two copies') {
+      vi.resetModules();
+      const other = await import('@gullabs/flipbook-core');
+      expect(other.PageFlip).not.toBe(PageFlip);
+      pair[1] = other.PageFlip;
+    }
+    const failed: string[] = [];
+    did.clear();
+    const seeds = [...Array.from({ length: SEEDS }, (_, i) => FIRST + i), ...RARE];
+    for (const seed of seeds) {
+      const wrong = wrongWith(seed, pair);
+      if (wrong !== null) failed.push(wrong);
+    }
+    expect(`${failed.length} of ${seeds.length}\n${failed.slice(0, 5).join('\n')}`).toBe(
+      `0 of ${seeds.length}\n`,
+    );
+    if (SEEDS < 2000) return;
+    // About half of what they do today. Below that they no longer test what they say.
+    const least: Record<string, number> = {
+      'book 0': 9000,
+      'book 1': 9000,
+      'page that changed books by transfer': 860,
+      'page that changed books by claim': 225,
+      'callback of a page': 9700,
+      'callback of a copy': 220,
+      'turn of a copy': 290,
+    };
+    for (const [name, weight] of Object.entries(weights)) {
+      for (const depth of [0, 1, 2]) least[`${name} at depth ${depth}`] = 200 * weight;
+    }
+    const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
+    expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
+  },
+  60_000,
+);
