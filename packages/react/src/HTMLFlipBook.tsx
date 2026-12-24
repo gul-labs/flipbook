@@ -110,7 +110,11 @@ function remountKeyOf(props: HTMLFlipBookProps): string {
   // `width`/`height` avoid.
   // `injectStyles` is construction-time too (C5): styles are injected at
   // load, so the only honest reading of a change is a rebuild.
-  return [props.hardCovers, props.initialPage, props.injectStyles].join(':');
+  //
+  // Defaults are filled in, so spelling one out (`hardCovers={undefined}` to
+  // `hardCovers={false}`) is not a change and must not cost the reader their
+  // place.
+  return [props.hardCovers ?? false, props.initialPage ?? 0, props.injectStyles ?? true].join(':');
 }
 
 /**
@@ -202,11 +206,17 @@ function defaultLiveText(page: number, pageCount: number, info?: LiveRegionInfo)
   return `Page ${pageLabel(first)} of ${pageCount}`;
 }
 
-type PageRef = ((el: HTMLElement | null) => void) | { current: HTMLElement | null } | null;
+// `unknown`, not `void`: a React 19 ref callback may return its own cleanup.
+type PageRef = ((el: HTMLElement | null) => unknown) | { current: HTMLElement | null } | null;
 
 /**
  * Keep the consumer's own ref on a page element working: the engine needs the
  * node too, so both refs are called.
+ *
+ * A cleanup the consumer returned is called INSTEAD of `ref(null)`, which is
+ * React 19's contract: a callback that returns one never expects `null`. It is
+ * kept here rather than returned to React, because React 18 warns about a ref
+ * that returns a function.
  */
 function composeRefs(
   collect: (el: HTMLElement | null) => void,
@@ -214,13 +224,19 @@ function composeRefs(
 ): (el: HTMLElement | null) => void {
   if (!existing) return collect;
 
+  let detach: unknown;
+
   return (el) => {
     collect(el);
 
-    if (typeof existing === 'function') {
-      existing(el);
-    } else {
+    if (typeof existing !== 'function') {
       existing.current = el;
+    } else if (el === null && typeof detach === 'function') {
+      const run = detach as () => void;
+      detach = undefined;
+      run();
+    } else {
+      detach = existing(el);
     }
   };
 }
@@ -230,9 +246,10 @@ const EMPTY_ANCHORS: number[] = [0];
 
 function wrapChildren(
   children: ReactNode,
-  visiblePages: number[],
+  anchors: number[],
   lazyRadius: number | undefined,
-  collect: (index: number) => (el: HTMLElement | null) => void,
+  pagesPerSpread: number,
+  refFor: (index: number, existing: PageRef) => (el: HTMLElement | null) => void,
 ): ReactElement[] {
   const list: ReactElement[] = [];
 
@@ -244,13 +261,16 @@ function wrapChildren(
   // paper turn over.
   //
   // Measuring from the nearest VISIBLE page, with the radius scaled by the
-  // pages that spread actually shows, makes one radius mean one spread in both
-  // orientations. Portrait is unchanged: one visible page, scale of 1.
-  const pagesPerSpread = Math.max(1, visiblePages.length);
+  // pages a spread holds in this orientation, makes one radius mean one spread
+  // in both. The scale is the orientation's, not the current spread's: a cover
+  // shows one leaf, but the spread it opens onto has two.
   const reach = lazyRadius !== undefined ? lazyRadius * pagesPerSpread : 0;
-  const anchors = visiblePages.length > 0 ? visiblePages : [0];
 
-  Children.forEach(children, (child, index) => {
+  // `toArray`, not `Children.forEach`. It drops `null` and booleans, so
+  // `{cond && <Page />}` is no page rather than a blank one, and it scopes keys
+  // to the array they came from, so two mapped lists may both start at key 0
+  // as they may under any other React parent.
+  Children.toArray(children).forEach((child, index) => {
     const far =
       lazyRadius !== undefined && Number.isFinite(lazyRadius)
         ? Math.min(...anchors.map((page) => Math.abs(index - page))) > reach
@@ -280,16 +300,24 @@ function wrapChildren(
       // `class` attribute on the way in AND out of the window, wiping them —
       // the `.stf__item::before` paper layer included. Equal props mean React
       // never touches the attribute.
-      const own = (keyed?.props ?? {}) as { className?: unknown; style?: unknown };
+      //
+      // `data-density` for a different reason: the engine reads it once, when
+      // the leaf is loaded, and a leaf loaded as a placeholder would stay soft.
+      const own = (keyed?.props ?? {}) as {
+        className?: unknown;
+        style?: unknown;
+        'data-density'?: unknown;
+      };
 
       list.push(
         createElement(type, {
           key,
           className: own.className,
           style: own.style,
+          'data-density': own['data-density'],
           'data-flipbook-lazy': '1',
           'aria-hidden': 'true',
-          ref: collect(index),
+          ref: refFor(index, null),
         }),
       );
       return;
@@ -297,7 +325,7 @@ function wrapChildren(
 
     if (!isValidElement(child)) {
       list.push(
-        <div key={key} ref={collect(index)}>
+        <div key={key} ref={refFor(index, null)}>
           {child}
         </div>,
       );
@@ -309,7 +337,7 @@ function wrapChildren(
     list.push(
       cloneElement(element, {
         key,
-        ref: composeRefs(collect(index), element.props.ref ?? element.ref ?? null),
+        ref: refFor(index, element.props.ref ?? element.ref ?? null),
       }),
     );
   });
@@ -357,6 +385,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const childCount = useRef(0);
     /** Monotonic stamp; `pages.gen` matches once the filling commit has run. */
     const slotGeneration = useRef(0);
+    /** The generation whose nodes the load effect has read. */
+    const loadedGeneration = useRef(0);
+    /** Bumped when a page component replaces its host element by itself. */
+    const [hostSwaps, setHostSwaps] = useState(0);
+    /**
+     * Bumped whenever the engine receives a collection. A rebuild can leave
+     * every other state value as it was (a remount at page 0) while the engine,
+     * and so every answer read from it, is new.
+     */
+    const [loads, setLoads] = useState(0);
 
     /**
      * The page nodes, or a thrown error naming the child that could not be
@@ -387,6 +425,38 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     }, []);
     /** Page nodes currently loaded into the engine. */
     const loadedNodes = useRef<HTMLElement[] | null>(null);
+    const pageRefs = useRef<
+      Array<{ existing: PageRef; ref: (el: HTMLElement | null) => void } | undefined>
+    >([]);
+    /**
+     * The ref for the page at `index`: fills its slot, then calls the
+     * consumer's own. The same function is returned while the consumer's ref is
+     * the same, because React detaches and re-attaches a ref whose identity
+     * changed, and a new one per render did that to a stable consumer ref on
+     * every turn.
+     */
+    const refFor = useCallback((index: number, existing: PageRef) => {
+      const cached = pageRefs.current[index];
+      if (cached?.existing === existing) return cached.ref;
+
+      const collect = (el: HTMLElement | null): void => {
+        slotsRef.current[index] = el;
+        // The list is already loaded, so this attach is not its commit: the
+        // page component swapped its host element (a loading state, say). No
+        // dependency of the load effect changed, so it has to be told.
+        if (
+          el !== null &&
+          loadedGeneration.current === slotGeneration.current &&
+          loadedNodes.current !== null &&
+          loadedNodes.current[index] !== el
+        ) {
+          setHostSwaps((n) => n + 1);
+        }
+      };
+      const ref = composeRefs(collect, existing);
+      pageRefs.current[index] = { existing, ref };
+      return ref;
+    }, []);
     /**
      * `pageFlip().destroy()` without unmount is a supported handle path (P3).
      * The engine-effect cleanup never runs, so `engineRef` would keep a dead
@@ -421,8 +491,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       return true;
     }, []);
     /**
-     * The rendered leaves, STAMPED with the generation whose refs fill
-     * `slotsRef`. R-1b.
+     * The rendered leaves, STAMPED with the generation they were built for.
+     * R-1b.
      *
      * Comparing lengths was not proof of freshness, and the failure was the
      * ordinary case rather than an edge: `childCount.current` is advanced in
@@ -462,9 +532,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      */
     const [orientation, setOrientation] = useState<PageOrientation>('landscape');
 
-    const currentPage = controlledPage ?? enginePage;
     const hardCovers = props.hardCovers === true;
-    // `enginePage`, not `currentPage`: the engine's index is always the FIRST
+    // `enginePage`, not the `page` prop: the engine's index is always the FIRST
     // leaf of the spread, while a controlled `page` may name either leaf of it.
     // Memoised so both the live region and the inert effect can depend on it by
     // identity; recomputed on every render it would re-announce constantly.
@@ -497,7 +566,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       visiblePagesRef.current = next;
       return next;
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [enginePage, pageCount, orientation, hardCovers, pages]);
+    }, [enginePage, pageCount, orientation, hardCovers, pages, loads]);
 
     /**
      * R-3. Boundaries are asked of the SPREAD, not the head index.
@@ -511,6 +580,11 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const atStart = pageCount <= 0 || enginePage <= 0;
     const atEnd = pageCount <= 0 || (visiblePages[visiblePages.length - 1] ?? 0) >= pageCount - 1;
 
+    // Read through a ref: an inline `liveRegionText` is a new function every
+    // render, and as a dependency it announced a page on any parent re-render.
+    const liveRegionTextHold = useRef(liveRegionText);
+    liveRegionTextHold.current = liveRegionText;
+
     useEffect(() => {
       // Skip the first settled render: announcing the spread the reader has not
       // turned to yet is noise, and it fires for every book on the page.
@@ -522,10 +596,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         didAnnounce.current = pageCount > 0;
         return;
       }
+      // The page the book is ON, not the one a controlled `page` asks for: that
+      // one may still be turning, or be past the end of the book.
       setAnnounced(
-        liveRegionText(currentPage, pageCount, { pages: visiblePages, orientation, hardCovers }),
+        liveRegionTextHold.current(enginePage, pageCount, {
+          pages: visiblePages,
+          orientation,
+          hardCovers,
+        }),
       );
-    }, [currentPage, pageCount, liveRegionText, visiblePages, orientation, hardCovers]);
+    }, [enginePage, pageCount, visiblePages, orientation, hardCovers]);
     const settings = pickSettings(props);
     const remountKey = remountKeyOf(props);
 
@@ -604,13 +684,17 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // its listener set. So the handle returned `false` with no callback at
       // all, while the unmount path reported correctly. Same refusal, two
       // contracts, decided by how the engine happened to die.
-      if (!engine || engine.isDestroyed() || retiredRef.current) {
+      //
+      // An EMPTY book is `notReady` too, as in `runHandle`. The engine would
+      // call it a `boundary`, which tells the caller the reader is at the end.
+      const destroyed = retiredRef.current || engine?.isDestroyed() === true;
+      if (!engine || destroyed || engine.getPageCount() <= 0) {
         eventHandlersRef.current.onTurnRejected?.({
           reason: 'notReady',
           direction,
           targetPage: null,
           landedOn: null,
-          code: retiredRef.current || engine?.isDestroyed() === true ? 'DESTROYED' : 'NOT_LOADED',
+          code: destroyed ? 'DESTROYED' : 'NOT_LOADED',
         });
         return false;
       }
@@ -656,10 +740,22 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     // MEMOISED. This feeds an effect dependency array, and a fresh array
     // literal every render re-runs that effect, which re-renders — an infinite
     // loop that shows up as a heap exhaustion, not as a failing assertion.
-    const lazyAnchors = useMemo(
-      () => (lazyRadius !== undefined ? visiblePages : EMPTY_ANCHORS),
-      [lazyRadius, visiblePages],
-    );
+    const lazyAnchors = useMemo(() => {
+      if (lazyRadius === undefined) return EMPTY_ANCHORS;
+      const anchors = visiblePages.length > 0 ? visiblePages : EMPTY_ANCHORS;
+      // A controlled jump lands outside the window, and the window only follows
+      // once the turn has committed: without its target here, the reader
+      // watched the book turn to a blank page.
+      if (!Number.isInteger(controlledPage) || anchors.includes(controlledPage as number)) {
+        return anchors;
+      }
+      return [...anchors, controlledPage as number];
+    }, [lazyRadius, visiblePages, controlledPage]);
+    // Only a lazy window depends on this, so other books do not rebuild their
+    // page list when they rotate. Before the first load the orientation is only
+    // a guess, and the narrower window is the safe one.
+    const pagesPerSpread =
+      lazyRadius !== undefined && visiblePages.length > 0 && orientation === 'landscape' ? 2 : 1;
 
     useEffect(() => {
       // D1. INDEX-KEYED SLOTS, not append order.
@@ -680,11 +776,11 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // Order comes from the index, so the append-order reset dance and its
       // documented "bail out BEFORE clearing" hazard are gone, and StrictMode's
       // double-invoke is idempotent — slot `i` is simply written twice.
-      const slots: Array<HTMLElement | null> = [];
-      const collect = (index: number) => (el: HTMLElement | null) => {
-        slots[index] = el;
-      };
-      const next = wrapChildren(children, lazyAnchors, lazyRadius, collect);
+      //
+      // The slots are not cleared here either. React nulls a slot when it
+      // detaches that page and fills it when it attaches one, so between
+      // commits they describe exactly what is in the DOM.
+      const next = wrapChildren(children, lazyAnchors, lazyRadius, pagesPerSpread, refFor);
 
       // P2. NO WARNING HERE any more.
       //
@@ -698,10 +794,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // throws `DETACHED_PAGE` naming the index when it is. That is the signal;
       // this heuristic was a worse version of it fired earlier.
       const gen = (slotGeneration.current += 1);
-      slotsRef.current = slots;
       childCount.current = next.length;
       setPages({ gen, list: next });
-    }, [children, lazyAnchors, lazyRadius]);
+    }, [children, lazyAnchors, lazyRadius, pagesPerSpread, refFor]);
 
     // Handlers are dispatched through a ref so `bindHandlers` is stable. With
     // the props in the dependency list, an inline `onFlip={(e) => …}` gave the
@@ -736,7 +831,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     /**
      * The FIRST controlled application is instant regardless of
      * `pageTransition`: a book mounting at `page={7}` should open there, not
-     * animate through to it from page 0.
+     * animate through to it from page 0. A rotation or a refilled book counts
+     * as first again: the layout moved, the reader did not.
      */
     const firstControlledApply = useRef(true);
     /**
@@ -754,6 +850,19 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * `onPageChange` feed that older page back into the consumer's state.
      */
     const applyingControlled = useRef<number | null>(null);
+    /**
+     * The refused `page` already reported, with the page count that refused it.
+     * The effect re-runs on every parent render, and a consumer that stores the
+     * rejection in state renders BECAUSE of the report: an endless loop.
+     */
+    const rejectionReported = useRef<string | null>(null);
+    /**
+     * Where the reader was when the engine effect was torn down, for the same
+     * remount key. React tears effects down and runs them again without a prop
+     * change (`<Activity>` hiding the book, Fast Refresh), and that is not a
+     * reason to lose the page. A changed key is: it opens at `initialPage`.
+     */
+    const resume = useRef<{ key: string; page: number } | null>(null);
     const [controlledRetry, setControlledRetry] = useState(0);
     /**
      * When the last real page turn happened, and how many engines this
@@ -783,6 +892,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         eventHandlersRef.current.onPageChange?.(e.data);
       });
       flip.on('changeOrientation', (e: WidgetEvent<FlipbookEventMap['changeOrientation']>) => {
+        // A controlled leaf that rotation left off screen is restored, not
+        // turned to.
+        firstControlledApply.current = true;
         // Drives how many leaves count as "on screen".
         setOrientation(e.data.orientation === 'portrait' ? 'portrait' : 'landscape');
         eventHandlersRef.current.onChangeOrientation?.(e.data);
@@ -864,7 +976,23 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       engineBuilds.current += 1;
       lastInitialPage.current = props.initialPage;
 
-      const engine = new PageFlip(root, settings);
+      // Open where the book belongs instead of opening at `initialPage` and
+      // turning: a turn is reported through `onPageChange`, and mounting is not
+      // one. A `page` this book cannot show is left to the controlled effect,
+      // which reports it. (No children yet means the count is still unknown.)
+      const resumed = resume.current?.key === remountKey ? resume.current.page : undefined;
+      const controlledStart =
+        controlledPage !== undefined &&
+        Number.isInteger(controlledPage) &&
+        controlledPage >= 0 &&
+        (childCount.current === 0 || controlledPage < childCount.current)
+          ? controlledPage
+          : undefined;
+      const opening = controlledStart ?? resumed;
+      const engine = new PageFlip(
+        root,
+        opening === undefined ? settings : { ...settings, initialPage: opening },
+      );
       retiredRef.current = false;
       engineRef.current = engine;
       handlersBoundRef.current = false;
@@ -886,6 +1014,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         firstControlledApply.current = true;
         retiredRef.current = false;
         const leaves = loadedNodes.current ?? [];
+        if (engine.getPageCount() > 0) {
+          resume.current = { key: remountKey, page: engine.getCurrentPageIndex() };
+        }
         engine.destroy();
 
         // Put the leaves back under the block React still records as their
@@ -977,18 +1108,18 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
 
       // R-1. GUARD BEFORE READING.
       //
-      // The children effect publishes a FRESH, empty slot array and then calls
-      // `setPages`; the refs that fill it belong to elements that render in the
-      // NEXT commit. This effect runs in the same passive-effect flush as that
-      // publish, so calling `readNodes()` at the top saw every slot null and
-      // threw `DETACHED_PAGE` on the first mount of every book — the throw is
-      // the right contract, consulted at the wrong moment.
+      // The children effect sets the new `childCount` and then calls `setPages`;
+      // the refs that fill the slots belong to elements that render in the NEXT
+      // commit. This effect runs in the same passive-effect flush, so calling
+      // `readNodes()` at the top saw the new slots empty and threw
+      // `DETACHED_PAGE` on the first mount of every book — the throw is the
+      // right contract, consulted at the wrong moment.
       //
       // `pages.length === childCount.current` is the proof that the commit
       // which fills the slots has happened: `pages` is state, so it only holds
       // the new list after that commit, and the refs fire during it. Softening
       // the throw instead would have thrown away the whole point of D1.
-      if (!pageHost || pages.list.length === 0) return;
+      if (!pageHost) return;
       // R-1b. Identity of the stamp, not equality of lengths. `pages` is state,
       // so it only carries this generation after the commit that fired the refs
       // filling `slotsRef` for it.
@@ -1004,8 +1135,11 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // this pass is not ours.
       if (engine.getBlockElement() !== pageHost) return;
 
+      // An EMPTY list goes through too. Before the first page it equals the
+      // empty shell and stops at `sameNodes`; after it, the consumer removed
+      // every page and the engine has to let go of them.
       const nodes = readNodes();
-      if (nodes.length === 0) return;
+      loadedGeneration.current = pages.gen;
 
       // Handlers MUST be attached before updateFromHtml so `onUpdate` fires
       // (upstream removed listeners, emitted `update`, then re-attached).
@@ -1019,7 +1153,24 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         return;
       }
 
-      engine.updateFromHtml(nodes);
+      // A shrinking book clamps to its new end and reports that as a page
+      // change. When the controlled `page` is in the new list the reader is
+      // going there, so the clamp must not reach `onPageChange` and overwrite
+      // it. A `page` the new list lacks is a real move, and is reported.
+      if (controlledPage !== undefined && controlledPage >= 0 && controlledPage < nodes.length) {
+        applyingControlled.current = controlledPage;
+      }
+      try {
+        engine.updateFromHtml(nodes);
+      } finally {
+        applyingControlled.current = null;
+      }
+      // Replacing the pages abandoned any turn; the controlled effect re-runs.
+      controlledTurn.current = null;
+      // The next pages to arrive in an emptied book are an opening, not a turn.
+      if (nodes.length === 0) firstControlledApply.current = true;
+      resume.current = null;
+      setLoads((n) => n + 1);
       loadedNodes.current = nodes.slice();
       setPageCount(engine.getPageCount());
       // Seed from the engine: `changeOrientation` only fires on a CHANGE, so a
@@ -1040,7 +1191,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // not a turn on either side of the boundary. `initialPage` is part of the
       // remount key, so changing it rebuilds rather than being ignored (D6).
       setEnginePage(engine.getCurrentPageIndex());
-    }, [pages, pageHost, bindHandlers, remountKey, readNodes, retireIfDestroyed]);
+    }, [
+      pages,
+      pageHost,
+      bindHandlers,
+      remountKey,
+      readNodes,
+      retireIfDestroyed,
+      controlledPage,
+      hostSwaps,
+    ]);
 
     /*
      * Every leaf is in the DOM at all times, stacked, so a link or button on a
@@ -1119,12 +1279,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         // The nodes belong to the consumer; leave none of ours behind.
         for (const node of nodes) node.removeAttribute('inert');
       };
-    }, [pages, visiblePages, pageCount, readNodes, pageHost]);
+    }, [pages, visiblePages, pageCount, readNodes, pageHost, loads]);
 
     useEffect(() => {
       const engine = engineRef.current;
       if (!engine || controlledPage === undefined) return;
       if (!engine.isReady()) return;
+      // The children changed in this same commit and the engine still holds the
+      // old ones. Judging `page` against them refused a page that is about to
+      // exist. The new list re-runs this effect.
+      if (pages.gen !== slotGeneration.current) return;
       // Empty portal shell has no leaves yet — don't treat start page as OOB.
       if (engine.getPageCount() <= 0) return;
 
@@ -1148,6 +1312,19 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         // instant path. A controlled book's first declarative turn was a silent
         // page swap despite `pageTransition` defaulting to 'animate'.
         firstControlledApply.current = false;
+        rejectionReported.current = null;
+        // The prop came back to the page on screen while a turn it had asked
+        // for is still in flight. Left alone, that turn commits and
+        // `onPageChange` overwrites the newer value. Cleared first, so the
+        // `read` this emits is not taken for a turn to re-issue.
+        if (
+          controlledTurn.current !== null &&
+          controlledTurn.current !== controlledPage &&
+          engine.isAnimating()
+        ) {
+          controlledTurn.current = null;
+          engine.cancelTurn();
+        }
         return;
       }
 
@@ -1212,6 +1389,10 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         }
         setEnginePage(engine.getCurrentPageIndex());
 
+        const refusal = `${controlledPage}:${count}`;
+        if (rejectionReported.current === refusal) return;
+        rejectionReported.current = refusal;
+
         // D16/D18. Reported through `turnRejected` like every other refusal.
         // `onNavigationError` was a React-only fourth channel for a condition
         // the engine already reports, and it hardcoded `INVALID_PAGE`,
@@ -1243,7 +1424,10 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // With this, `page` without `onPageChange` is a genuinely locked book and
       // `page` + `onPageChange` round-trips.
       applyingControlled.current = null;
-    }, [controlledPage, pages, enginePage, pageTransition, controlledRetry]);
+      //
+      // `orientation` and `loads` for the same reason: a rotation or a rebuilt
+      // engine moves the book without changing its index.
+    }, [controlledPage, pages, enginePage, pageTransition, controlledRetry, orientation, loads]);
 
     const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
       if (!useKeyboard) return;

@@ -1012,10 +1012,10 @@ describe('explicit navigation on an empty book', () => {
     await waitFor(() => {
       expect(rejected.length).toBeGreaterThan(0);
     });
-    // The controlled effect may report more than once while clamping (INVALID_PAGE
-    // then a follow-up PAGE_NOT_IN_SPREAD). Both map to reason invalidPage; the
-    // useful contract is target + landedOn, not a single code.
-    expect(rejected.some((p) => p.code === 'INVALID_PAGE' && p.targetPage === 99)).toBe(true);
+    // Exactly once. The clamp moves the engine, which re-runs the controlled
+    // effect; that follow-up used to report the same page again under a
+    // different code (PAGE_NOT_IN_SPREAD).
+    expect(rejected.map((p) => [p.code, p.targetPage])).toEqual([['INVALID_PAGE', 99]]);
     const last = rejected[rejected.length - 1]!;
     expect(last.reason).toBe('invalidPage');
     expect(last.targetPage).toBe(99);
