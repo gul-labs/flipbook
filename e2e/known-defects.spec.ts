@@ -471,28 +471,35 @@ test('FB-D6: no page content stops a portrait turn', async ({ page }) => {
   );
   const foreign = ['select', 'video', 'audio'].map((tag) => `<${tag}></${tag}>`).join('');
   await mountBook(page, {
-    pages: [`<div id="foreign"></div>${forms.join('')}<select><option>a<option>b</select>`, 'b'],
+    pages: ['<div id="foreign"></div><select><option>a<option>b</select>', 'b'],
     options: { flippingTime: 4000 },
   });
   await page.addStyleTag({ content: '.s{height:30px;overflow:auto}.s p{height:900px}' });
-  const result = await page.evaluate((html) => {
-    // Parsed as XML: the HTML parser would take some of these out of the SVG.
-    for (const ns of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']) {
-      const root = new DOMParser().parseFromString(`<x xmlns="${ns}">${html}</x>`, 'text/xml');
-      document.getElementById('foreign')?.append(document.importNode(root.documentElement, true));
-    }
-    for (const form of document.querySelectorAll('.s')) {
-      Element.prototype.scrollTo.call(form, 0, 20);
-    }
-    const choice = document.querySelector('#p0 > select') as HTMLSelectElement;
-    choice.selectedIndex = 1;
-    const turned = (window as unknown as Fixture).flipbook.flipNext();
-    const copy = document.querySelector('[data-stf-clone]') as HTMLElement;
-    return {
-      turned,
-      foreign: copy.querySelectorAll('x > *').length,
-      choice: copy.querySelector<HTMLSelectElement>(':scope > select')?.selectedIndex,
-    };
-  }, foreign);
+  const result = await page.evaluate(
+    ([html, shadowing]) => {
+      // Added here, after the book is up: a form whose field is named
+      // `parentElement` also stops Playwright's own locators (a stack overflow in
+      // WebKit on Linux), and from here on the test asks the page directly.
+      document.getElementById('foreign')?.insertAdjacentHTML('afterend', shadowing);
+      // Parsed as XML: the HTML parser would take some of these out of the SVG.
+      for (const ns of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']) {
+        const root = new DOMParser().parseFromString(`<x xmlns="${ns}">${html}</x>`, 'text/xml');
+        document.getElementById('foreign')?.append(document.importNode(root.documentElement, true));
+      }
+      for (const form of document.querySelectorAll('.s')) {
+        Element.prototype.scrollTo.call(form, 0, 20);
+      }
+      const choice = document.querySelector('#p0 > select') as HTMLSelectElement;
+      choice.selectedIndex = 1;
+      const turned = (window as unknown as Fixture).flipbook.flipNext();
+      const copy = document.querySelector('[data-stf-clone]') as HTMLElement;
+      return {
+        turned,
+        foreign: copy.querySelectorAll('x > *').length,
+        choice: copy.querySelector<HTMLSelectElement>(':scope > select')?.selectedIndex,
+      };
+    },
+    [foreign, forms.join('')] as const,
+  );
   expect(result).toEqual({ turned: true, foreign: 6, choice: 1 });
 });
