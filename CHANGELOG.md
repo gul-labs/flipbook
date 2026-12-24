@@ -2,6 +2,31 @@
 
 All notable changes to this monorepo will be documented in this file.
 
+## Unreleased
+
+### Fixed — core
+
+- **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
+- **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
+- **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, pages could go missing or old ones stay beside new ones. The newest load now wins.
+- **`updateSettings` with `undefined`** for `hardCovers`, `initialPage` or `injectStyles` reset the setting for the next `updateFromHtml`. It now changes nothing.
+- **Event data is yours.** Changing `e.data` in one listener changed what the next one received. Each listener now gets its own copy.
+- **Mouse on a corner, finger elsewhere.** A touch drag folded the page the mouse was resting on. It now folds the page you touch.
+- **Portrait turns** showed scrolled content back at the top, and a `<select>` at its first choice, while the page moved. Both now look as they do on the page, in every browser. CSS animations still start again in the moving copy.
+- **Fast drags** that crossed the middle of the book before the browser reported a move folded the page on the other side. A drag now folds the page it was pressed on.
+- **Tab and screen-reader order** follows the page order after `updateFromHtml`. In every browser, pages new to the book are put in their place. Pages that were in the book already and change places are moved in browsers with `moveBefore` (Chromium), without reloading iframes or losing focus. Safari does not have it: there the book shows and turns the new order, but Tab and screen readers keep the old one for those pages.
+- **Books in a shadow root or an iframe** get their styles without extra setup, and buttons, links and video in a book in an iframe work as in any other book.
+
+### Fixed — React binding
+
+- **Turns requested from the opening `onPageChange`.** `ref.flipNext()` called there turned the book and a controlled `page` turned it back, so the listener saw 3, 4, 3. `flipNext`, `flipPrev`, `turnToPage` and an instant `flipToPage` now return `false` there, with one `superseded` rejection, as in 3.2.2. This includes the opening after a refill. An animated `flipToPage` still turns.
+- **`style` changed together with `hardCovers`** on an `autoSize={false}` book kept the old size. The new style now wins, also when the book is unmounted, destroyed or hidden with `<Activity>`, or when `autoSize` is turned off in the same render.
+- **`lazyRadius` with component pages.** A second quick turn, a drag or a press was lost when the window moved, because the pages were reloaded. The reload now waits until the book is at rest. With `lazyRadius={1}` a second turn made before the first ends passes a blank page; use a radius of 2 or more, or wrap the component in a host element.
+
+### Size
+
+- The HTML engine is **69.16 kB raw / 17.72 kB brotli / 19.93 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 1.6 kB raw and 0.56 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
+
 ## 3.2.3
 
 ### Fixed — core: turns, page swaps and jumps

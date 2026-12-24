@@ -614,8 +614,9 @@ describe('a refused turn over a live fold tears the fold down', () => {
         expect(app.flipNext()).toBe(true);
         raf.flush(frames);
         // Re-grab mid-turn and sweep right fast: released as a swipe toward
-        // `prev`, which page 0 refuses.
-        pointer('pointerdown', block, rect.left + rect.width / 2, y);
+        // `prev`, which page 0 refuses. Pressed in the forward part of the leaf,
+        // so that there is a live fold to refuse it over.
+        pointer('pointerdown', block, rect.left + rect.width * 0.75, y);
         pointer('pointermove', block, rect.left + rect.width - 30, y);
         pointer('pointermove', block, rect.left + rect.width - 4, y);
         expect(app.getState()).toBe(FlippingState.USER_FOLD);

@@ -1,0 +1,328 @@
+/**
+ * A turn asked for from the `onPageChange` that reports where a controlled book
+ * opened (FB-D12). `page` still names the opening page, so the turn could only
+ * be undone again, and the listener heard 3, 4, 3 for one opening.
+ */
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createRef, StrictMode, useState } from 'react';
+import { act, cleanup, render } from '@testing-library/react';
+import { HTMLFlipBook } from '@gullabs/react-flipbook';
+import type { BookSnapshot, FlipBookHandle, TurnRejected } from '@gullabs/react-flipbook';
+
+const PORTRAIT = 300;
+const LANDSCAPE = 900;
+let blockWidth = PORTRAIT;
+let clock = 0;
+const queued: FrameRequestCallback[] = [];
+
+const realWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetWidth')!;
+const realHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'offsetHeight')!;
+
+beforeEach(() => {
+  blockWidth = PORTRAIT;
+  queued.length = 0;
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+    configurable: true,
+    get: () => blockWidth,
+  });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get: () => 300,
+  });
+  vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation((cb) => queued.push(cb));
+  vi.spyOn(globalThis, 'cancelAnimationFrame').mockImplementation(() => {
+    queued.length = 0;
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', realWidth);
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', realHeight);
+});
+
+function frames(): void {
+  for (let i = 0; i < 200 && queued.length > 0; i += 1) {
+    const batch = queued.splice(0);
+    clock += 20;
+    act(() => {
+      for (const cb of batch) cb(clock);
+    });
+  }
+}
+
+type Book = FlipBookHandle;
+type State = { page: number; count: number };
+interface Options {
+  start?: State;
+  flippingTime?: number;
+  strict?: boolean;
+  onOpening?: (book: Book, set: (state: State) => void) => void;
+  onLoaded?: (book: Book) => void;
+  onRejected?: (book: Book) => void;
+}
+
+/** A controlled book that follows every page change, and acts on the first one. */
+function open({ start = { page: 3, count: 6 }, flippingTime = 0, strict, ...on }: Options) {
+  const ref = createRef<FlipBookHandle>();
+  const events: string[] = [];
+  const rejected: TurnRejected[] = [];
+  let set!: (state: State) => void;
+  let acted = false;
+  function App() {
+    const [state, setState] = useState(start);
+    set = setState;
+    return (
+      <HTMLFlipBook
+        width={200}
+        height={300}
+        usePortrait
+        flippingTime={flippingTime}
+        ref={ref}
+        page={state.page}
+        onReady={(book: BookSnapshot) => events.push(`ready ${book.page}`)}
+        onLoaded={(book) => {
+          events.push(`loaded ${book.page}`);
+          on.onLoaded?.(ref.current!);
+        }}
+        onPageChange={(book) => {
+          events.push(`change ${book.page}`);
+          setState((previous) => ({ ...previous, page: book.page }));
+          if (acted) return;
+          acted = true;
+          on.onOpening?.(ref.current!, setState);
+        }}
+        onTurnRejected={(info) => {
+          rejected.push(info);
+          on.onRejected?.(ref.current!);
+        }}
+      >
+        {Array.from({ length: state.count }, (_, i) => (
+          <div key={i}>{i}</div>
+        ))}
+      </HTMLFlipBook>
+    );
+  }
+  render(
+    strict ? (
+      <StrictMode>
+        <App />
+      </StrictMode>
+    ) : (
+      <App />
+    ),
+  );
+  frames();
+  return {
+    ref,
+    events,
+    rejected,
+    set: (state: State) => {
+      act(() => set(state));
+      frames();
+    },
+    at: () => ref.current!.pageFlip()!.getCurrentPageIndex(),
+  };
+}
+
+const superseded = (landedOn: number) => ({
+  reason: 'superseded',
+  direction: null,
+  targetPage: null,
+  landedOn,
+});
+
+const turns: Array<{ name: string; turn: (book: Book) => boolean; instantOnly?: boolean }> = [
+  { name: 'flipNext()', turn: (book) => book.flipNext() },
+  { name: 'flipPrev()', turn: (book) => book.flipPrev() },
+  { name: 'turnToPage(5)', turn: (book) => book.turnToPage(5) },
+  { name: 'flipToPage(5)', turn: (book) => book.flipToPage(5), instantOnly: true },
+];
+
+describe.each(turns)('$name from the opening page change', ({ turn, instantOnly }) => {
+  test.each([
+    { mount: 'portrait', width: PORTRAIT, opened: 3 },
+    { mount: 'landscape', width: LANDSCAPE, opened: 2 },
+  ])('is refused, and the listener hears of one page, in $mount', ({ width, opened }) => {
+    blockWidth = width;
+    for (const strict of [false, true]) {
+      for (const flippingTime of instantOnly ? [0] : [0, 400]) {
+        const results: boolean[] = [];
+        const book = open({
+          strict,
+          flippingTime,
+          onOpening: (handle) => results.push(turn(handle)),
+        });
+        expect({ strict, flippingTime, results, ...book, at: book.at() }).toMatchObject({
+          strict,
+          flippingTime,
+          results: [false],
+          events: [`ready ${opened}`, `loaded ${opened}`, `change ${opened}`],
+          rejected: [superseded(opened)],
+          at: opened,
+        });
+        cleanup();
+      }
+    }
+  });
+
+  test('is refused on a refill too', () => {
+    const results: boolean[] = [];
+    const book = open({
+      start: { page: 0, count: 6 },
+      onOpening: (handle) => results.push(turn(handle)),
+    });
+    book.set({ page: 0, count: 0 });
+    book.events.length = 0;
+    book.set({ page: 3, count: 6 });
+    expect({ results, ...book, at: book.at() }).toMatchObject({
+      results: [false],
+      events: ['change 3'],
+      rejected: [superseded(3)],
+      at: 3,
+    });
+  });
+});
+
+test('reduced motion makes `flipToPage` instant, so it is refused as well', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  const results: boolean[] = [];
+  const book = open({
+    flippingTime: 400,
+    onOpening: (handle) => results.push(handle.flipToPage(5)),
+  });
+  expect({ results, at: book.at() }).toEqual({ results: [false], at: 3 });
+});
+
+test('an animated `flipToPage` turns the book, as it always has', () => {
+  const results: boolean[] = [];
+  const book = open({
+    flippingTime: 400,
+    onOpening: (handle) => results.push(handle.flipToPage(5)),
+  });
+  expect({ results, at: book.at(), rejected: book.rejected }).toEqual({
+    results: [true],
+    at: 5,
+    rejected: [],
+  });
+  expect(book.events.slice(2)).toEqual(['change 3', 'change 5']);
+});
+
+test('asking for the page the book opened at is not a turn', () => {
+  const results: boolean[] = [];
+  const book = open({
+    onOpening: (handle) => results.push(handle.turnToPage(3), handle.flipToPage(3)),
+  });
+  expect({ results, rejected: book.rejected }).toEqual({ results: [true, true], rejected: [] });
+});
+
+test('several refusals are reported once, and retrying from the report is refused', () => {
+  const results: boolean[] = [];
+  const book = open({
+    onOpening: (handle) => results.push(handle.flipNext(), handle.turnToPage(5)),
+    onRejected: (handle) => results.push(handle.flipNext()),
+  });
+  expect({ results, rejected: book.rejected, at: book.at() }).toEqual({
+    results: [false, false, false],
+    rejected: [superseded(3)],
+    at: 3,
+  });
+});
+
+test('a consumer that sets `page` there goes to that page', () => {
+  for (const flippingTime of [0, 400]) {
+    const book = open({
+      flippingTime,
+      onOpening: (handle, set) => {
+        handle.flipNext();
+        set({ page: 4, count: 6 });
+      },
+    });
+    expect({ at: book.at(), changes: book.events.slice(2) }).toEqual({
+      at: 4,
+      changes: ['change 3', 'change 4'],
+    });
+    cleanup();
+  }
+});
+
+test('a turn asked for once the opening has been reported is not refused', () => {
+  const book = open({});
+  const results: boolean[] = [];
+  act(() => void results.push(book.ref.current!.flipNext()));
+  expect({ results, at: book.at(), rejected: book.rejected }).toEqual({
+    results: [true],
+    at: 4,
+    rejected: [],
+  });
+});
+
+test('nor is one asked for from a later page change', () => {
+  const results: boolean[] = [];
+  const ref = createRef<FlipBookHandle>();
+  render(
+    <HTMLFlipBook
+      width={200}
+      height={300}
+      usePortrait
+      flippingTime={400}
+      ref={ref}
+      page={2}
+      onPageChange={(book) => {
+        if (book.page === 3) results.push(ref.current!.flipNext());
+      }}
+    >
+      {Array.from({ length: 6 }, (_, i) => (
+        <div key={i}>{i}</div>
+      ))}
+    </HTMLFlipBook>,
+  );
+  frames();
+  act(() => void ref.current!.flipNext());
+  frames();
+  expect(results).toEqual([true]);
+});
+
+test('nor is one asked for from `onLoaded`, before it', () => {
+  const results: boolean[] = [];
+  const book = open({ onLoaded: (handle) => results.push(handle.flipNext()) });
+  expect({ results, rejected: book.rejected }).toEqual({ results: [true], rejected: [] });
+  expect(book.events[2]).toBe('change 4');
+});
+
+test('a listener that throws does not leave the book refusing turns', () => {
+  const failure = new Error('from the listener');
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  const ref = createRef<FlipBookHandle>();
+  let armed = true;
+  const ui = (key: string) => (
+    <HTMLFlipBook
+      key={key}
+      width={200}
+      height={300}
+      flippingTime={0}
+      ref={ref}
+      page={3}
+      onPageChange={() => {
+        if (!armed) return;
+        armed = false;
+        ref.current!.flipNext();
+        throw failure;
+      }}
+    >
+      <div>0</div>
+      <div>1</div>
+      <div>2</div>
+      <div>3</div>
+      <div>4</div>
+    </HTMLFlipBook>
+  );
+  expect(() => render(ui('a'))).toThrow(failure);
+  armed = false;
+  render(ui('b'));
+  let turned = false;
+  act(() => void (turned = ref.current!.flipNext()));
+  expect(turned).toBe(true);
+});

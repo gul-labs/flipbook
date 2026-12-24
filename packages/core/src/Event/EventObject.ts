@@ -182,6 +182,18 @@ export function throwFirst(errors: unknown[]): void {
 }
 
 /**
+ * A payload of its own for each listener, down to the array of visible pages:
+ * one handler changing `e.data` must not rewrite what the next one is told.
+ *
+ * Not `structuredClone`: older Safari and Jest's jsdom do not have it.
+ */
+function copyOf<T extends object>(data: T): T {
+  const copy: T & Partial<BookSnapshot> = { ...data };
+  if (copy.visiblePages) copy.visiblePages = [...copy.visiblePages];
+  return copy;
+}
+
+/**
  * A class implementing a basic event model
  */
 export abstract class EventObject {
@@ -198,6 +210,13 @@ export abstract class EventObject {
    * engine documents as legal everywhere else.
    */
   private deferDepth = 0;
+
+  /**
+   * The last error a listener threw out of {@link EventObject.trigger}. It is
+   * how a caller that catches tells a consumer's `PageFlipError` from one of the
+   * engine's own: by identity, since a listener may throw any code.
+   */
+  protected listenerError: unknown = null;
 
   /**
    * E4: the event name is constrained to `FlipbookEventMap`.
@@ -392,6 +411,7 @@ export abstract class EventObject {
 
   protected clearListeners(): void {
     this.events.clear();
+    this.listenerError = null;
   }
 
   /** True when at least one listener is registered for `name`. */
@@ -459,9 +479,7 @@ export abstract class EventObject {
 
     for (const callback of listeners) {
       try {
-        // A fresh event object per listener: one handler mutating `e` must not
-        // be able to rewrite what the next one is told.
-        callback({ data, object: app });
+        callback({ data: copyOf(data), object: app });
       } catch (err: unknown) {
         (errors ??= []).push(err);
       }
@@ -489,6 +507,7 @@ export abstract class EventObject {
       return;
     }
 
+    this.listenerError = errors[0];
     throwFirst(errors);
   }
 }

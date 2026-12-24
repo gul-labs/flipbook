@@ -55,6 +55,9 @@ the soft curl. That is a host fallback, not the supported path.
 Playback (pausing on turn start, embeds, autoplay rules) is the host's:
 [MEDIA-PAGES.md](./MEDIA-PAGES.md).
 
+Scroll offsets, the choice in a `<select>` and what was typed or ticked are
+copied. The progress of a CSS animation is not: it starts again in the clone.
+
 ## Supported: token-id stylesheet highlighting
 
 Keep stable identifiers on the tokens (`data-token-id="sample-en-page3-word8"`).

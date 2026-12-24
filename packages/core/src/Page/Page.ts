@@ -205,10 +205,9 @@ export class Page {
       // element is a legal leaf. A cloned <canvas> is not repainted
       // (unsupported). Never pause, seek, or reload the original. This runs
       // first so the markers below land on the element that is actually kept.
-      this.copiedElement = freezeCloneMedia(
-        this.element,
-        this.element.cloneNode(true) as HTMLElement,
-      );
+      const clone = this.element.cloneNode(true) as HTMLElement;
+      const scrollCopy = copyLiveState(this.element, clone);
+      this.copiedElement = freezeCloneMedia(this.element, clone);
       this.copiedElement.style.backgroundColor = foldFill(this.render.getSettings().pageBackground);
 
       // RB6. `cloneNode(true)` duplicates the CONSUMER's subtree into the live
@@ -251,6 +250,7 @@ export class Page {
       }
 
       parent.appendChild(this.copiedElement);
+      scrollCopy();
 
       const copy = new Page(this.render, this.copiedElement, this.nowDrawingDensity);
       copy.isTemporaryCopy = true;
@@ -681,6 +681,61 @@ export class Page {
   }
 }
 
+/**
+ * Bring over what `cloneNode` leaves behind: the choice in a `<select>`, and how
+ * far the page and the scrollers in it are scrolled. (It does copy what was
+ * typed into a field or ticked.)
+ *
+ * Pairs the two trees by document order, so it has to run before anything in
+ * the clone is replaced. An element that is not in the document cannot scroll:
+ * the returned function does that part, once the clone is.
+ */
+function copyLiveState(original: HTMLElement, clone: HTMLElement): () => void {
+  const all = (root: HTMLElement): HTMLElement[] => [
+    root,
+    ...root.querySelectorAll<HTMLElement>('*'),
+  ];
+  // Runs over every element of the page as the turn starts, so it does little
+  // for each, and looks at the clone only when there is something to bring over.
+  let copies: HTMLElement[] | undefined;
+  const scrolled: Array<{ copy: HTMLElement; left: number; top: number }> = [];
+
+  all(original).forEach((source, i) => {
+    const { scrollLeft: left, scrollTop: top } = source;
+    const isSelect = source.localName === 'select';
+    if (!left && !top && !isSelect) return;
+
+    const copy = (copies ??= all(clone))[i];
+    // A custom element may have built its copy differently. Show that as it is.
+    if (copy?.localName !== source.localName) return;
+
+    if (left || top) {
+      // Not `smooth`, which would play the scroll during the turn. Set here, and
+      // not between two scrolls: each would then cost a layout of its own.
+      copy.style.scrollBehavior = 'auto';
+      scrolled.push({ copy, left, top });
+    }
+
+    if (isSelect) {
+      const from = source as HTMLSelectElement;
+      const to = copy as HTMLSelectElement;
+      // The index can say "nothing chosen"; `multiple` needs the options too.
+      to.selectedIndex = from.selectedIndex;
+      for (const { index } of Array.from(from.selectedOptions)) {
+        const option = to.options[index];
+        if (option) option.selected = true;
+      }
+    }
+  });
+
+  return () => {
+    for (const { copy, left, top } of scrolled) {
+      copy.scrollLeft = left;
+      copy.scrollTop = top;
+    }
+  };
+}
+
 /** Elements whose copy would be a second player or a second document. */
 const LIVE_EMBEDS = 'video,audio,iframe,embed,object';
 
@@ -701,7 +756,7 @@ const LIVE_EMBEDS = 'video,audio,iframe,embed,object';
  */
 function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElement {
   if (original.matches(LIVE_EMBEDS)) {
-    if (clone instanceof HTMLMediaElement) silence(clone);
+    if (isPlayer(clone)) silence(clone);
     return stillOf(original);
   }
 
@@ -714,7 +769,7 @@ function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElemen
     const copy = copies[i];
     if (source === undefined || copy === undefined) continue;
 
-    if (copy instanceof HTMLMediaElement) silence(copy);
+    if (isPlayer(copy)) silence(copy);
     copy.replaceWith(stillOf(source));
   }
   return clone;
@@ -727,9 +782,12 @@ function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElemen
  * no room).
  */
 function stillOf(source: HTMLElement): HTMLElement {
-  return source instanceof HTMLVideoElement
-    ? frameOf(source)
-    : standIn(source, 'div', 'data-stf-embed');
+  return source.matches('video') ? frameOf(source) : standIn(source, 'div', 'data-stf-embed');
+}
+
+/** By tag, not `instanceof`: see {@link isElement}. */
+function isPlayer(element: HTMLElement): element is HTMLMediaElement {
+  return element.matches('video,audio');
 }
 
 /** Abort the load the copied `src` started, and keep the copy from playing. */

@@ -331,6 +331,12 @@ Hard leaves are still declared with `data-density="hard"` on the page element.
 `hardCovers: true` hardens **both** covers regardless of page-count parity, and
 a hard back cover is shown alone in its landscape spread, like the front.
 
+The engine injects its stylesheet where its host element is: into the shadow
+root, or the head of the document it is in. A book in a shadow root or an iframe
+no longer needs `injectStyles: false` and a stylesheet of its own. The host has
+to be in there when the pages are loaded. `ensureFlipbookStyles()` still writes
+to the head of the page's document.
+
 ## React binding
 
 Handler renames (all receive payloads directly, no `.data`):
@@ -357,6 +363,15 @@ Handler renames (all receive payloads directly, no `.data`):
   the spread that shows `page`, not the page the engine opened at. If the two differ,
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
+- **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
+  reports where it opened, `ref.flipNext()`, `flipPrev()`, `turnToPage()` and an
+  instant `flipToPage()` return `false`, and `onTurnRejected` reports
+  `superseded` once. To move the book from there, set `page`.
+- **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window
+  move now comes once the book is at rest. Until then the old and new elements
+  of a page can both be mounted; the new one is hidden. A reader who turns again
+  before the book rests can pass a blank page. Use a radius of 2 or more, or
+  wrap the component in a host element.
 - **Opening, emptying and refilling.** The first pages a book gets are announced
   by `onReady`, `onLoaded` and `onPagesChanged`, in that order. A book mounted
   without pages announces nothing until they arrive. Of the three, any later

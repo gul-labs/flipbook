@@ -108,8 +108,11 @@ export class Flip {
    * Called when the page folding (User drags page corner)
    *
    * @param globalPos - Touch Point Coordinates (relative window)
+   * @param press - Where the drag began. It alone decides which way the page
+   *   turns and by which corner: a fast finger can be over the other page, or in
+   *   the other half of this one, by the first move the browser reports.
    */
-  public fold(globalPos: Point): void {
+  public fold(globalPos: Point, press = globalPos): void {
     // V1. A fold the RENDERER is animating is machine-driven — a corner peel-in
     // or a snap-back — and never the reader's. A drag has no animation of its
     // own, so an animation running when a drag arrives is always somebody
@@ -131,7 +134,23 @@ export class Flip {
     // the leaf, dragged it back, and the book advanced anyway. Cancelling hands
     // the leaf over, and `stopMove()` then decides commit-or-return from where
     // the reader actually left it, which is what it does for every other drag.
-    if (this.render.isAnimating()) {
+    //
+    // A PARKED hover peel has no animation, and is somebody else's fold all the
+    // same: a mouse left on a corner while a finger drags elsewhere gave that
+    // drag its own direction. It is the reader's only if they pressed on it,
+    // and then it goes on from where it is, without a jump.
+    const peeled = this.state === FlippingState.FOLD_CORNER;
+    // A press in the margin beside the leaf takes the edge it is nearest to.
+    const rect = this.getBoundsRect();
+    const from = {
+      x: Math.max(press.x, rect.left + this.getVisibleLeft(rect) + 1),
+      y: press.y,
+    };
+    const own = this.foldAt(from);
+    if (
+      this.render.isAnimating() ||
+      (peeled && (own.direction !== this.turnDirection || own.corner !== this.calc?.getCorner()))
+    ) {
       this.render.cancelAnimation();
       this.reset();
     }
@@ -145,7 +164,7 @@ export class Flip {
     // READ/FOLD_CORNER guard then failed forever (corner hover dead), and
     // `UI.onPointerMove`'s `!== READ` test stayed true, so every touchmove
     // called `preventDefault()` and mobile scrolling over the book stopped.
-    if (this.calc === null && !this.start(globalPos)) {
+    if (this.calc === null && !this.start(from)) {
       // The refused direction may have interrupted a running turn above.
       // `reset()` clears its calculation but does not change FLIPPING, and a
       // recognized swipe releases through userStop(..., true), which skips
@@ -377,14 +396,11 @@ export class Flip {
   public start(globalPos: Point, forcedDirection?: FlipDirection): boolean {
     this.reset();
 
-    const bookPos = this.render.convertToBook(globalPos);
     const rect = this.getBoundsRect();
 
-    // Find the direction of flipping
-    const direction = forcedDirection ?? this.getDirectionByPoint(bookPos);
-
-    // Find the active corner
-    const flipCorner = bookPos.y >= rect.height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
+    // Find the direction of flipping and the active corner
+    const own = this.foldAt(globalPos);
+    const direction = forcedDirection ?? own.direction;
 
     if (!this.checkDirection(direction)) return false;
 
@@ -424,7 +440,7 @@ export class Flip {
     // `convertToPage`, which derives local x FROM the direction it is given.
     this.calc = new FlipCalculation(
       foldSide(direction, this.app.getSettings().readingDirection === 'rtl'),
-      flipCorner,
+      own.corner,
       rect.pageWidth,
       rect.height,
     );
@@ -1096,6 +1112,16 @@ export class Flip {
     }
 
     return direction;
+  }
+
+  /** The turn a fold begun at this point makes: which way, and by which corner. */
+  private foldAt(globalPos: Point): { direction: FlipDirection; corner: FlipCorner } {
+    const bookPos = this.render.convertToBook(globalPos);
+
+    return {
+      direction: this.getDirectionByPoint(bookPos),
+      corner: bookPos.y >= this.getBoundsRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP,
+    };
   }
 
   /**

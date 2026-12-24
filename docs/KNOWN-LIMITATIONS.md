@@ -43,6 +43,23 @@ Binding-owned host wrappers would be cleaner but break DOM-selector consumers
 `position` / `left` / `top` / `width` / `height` / `clip-path` on the root.
 See also [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
 
+### Reading order after a reorder in Safari
+
+When `updateFromHtml` gets pages that are already in the book in another order,
+Safari (WebKit 27.2) keeps them in their old DOM order. The book shows and turns
+the new order, and every control works, but Tab and screen readers meet two pages
+of one spread in the old one. Pages that are new to the book are always put in
+their place.
+
+**Why:** WebKit has no `Element.moveBefore`. Any other way of moving a page
+reloads its iframes and drops its focus and scroll offsets. Browsers that have the
+method (Chromium) get the right order.
+
+**What to do:** if the order matters more than that state, take the page elements
+out of the book first: `updateFromHtml([])`, then `updateFromHtml(pages)`, then
+`turnToPage` to the page the reader was on. In the React binding React orders the
+pages.
+
 ### Mid-fold paint residue
 
 Resting redraw is **0** style writes. Mid-fold soft landscape still pays ~**44**
@@ -80,6 +97,21 @@ unsupported. With `respectInteractiveContent`, `video[controls]`,
 `<video>` without controls still swipes. `read` fires after the clone is
 removed, on a completed turn and on `cancelTurn()`. Full contract:
 [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
+
+### CSS animations restart in the portrait fold
+
+All browsers. The copy that folds in portrait starts the CSS animations of the
+page from the beginning, including those that had finished. The page itself is not
+affected, and landscape turns make no copy.
+
+**Why:** a browser starts the animations of every element it adds. Carrying the
+progress over means matching the running animations of two trees on every turn, and
+finished ones are not listed at all.
+
+**What to do:** stop them in the copy with
+`[data-stf-clone] * { animation: none !important }`, and give the animated element its end
+state as its normal style. Or make the page `data-density="hard"`, which is not
+copied.
 
 ### Playback is the host's job
 

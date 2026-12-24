@@ -3,13 +3,13 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { engineDiv } from '../dom';
-import { GET_RENDER, GET_COLLECTION, GET_FLIP } from '../internal';
+import { engineDiv, isElement } from '../dom';
+import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
 import type { FlipSetting } from '../Settings';
 import { FlipCorner, FlippingState } from '../Flip/Flip';
 import { Orientation } from '../Render/Render';
-import { ensureFlipbookStyles } from '../styles';
+import { ensureStylesFor } from '../styles';
 import { ALL_POINTERS } from '../Settings';
 import { FLIPBOOK_INTERACTIVE_SELECTOR } from '../interactive';
 import { DROP_POINTER_GESTURE, SET_ORIENTATION_STYLE } from '../internal';
@@ -108,12 +108,13 @@ let adoptions = 0;
  * out, below the content and after it in reading direction. Overlay scrollbars
  * take no such space and cannot be told from the content under them.
  */
-function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: Element): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: HTMLElement): boolean {
+  if (!target) return false;
 
   const style = getComputedStyle(target);
   if (!/auto|scroll/.test(style.overflow)) return false;
 
+  // An SVG element has no `offsetWidth`: everything below is then `NaN`, no bar.
   const { clientWidth, clientHeight } = target;
   const { borderLeftWidth, borderRightWidth, borderBottomWidth } = style;
   const barWidth =
@@ -143,8 +144,6 @@ export class UI {
   private readonly app: PageFlip;
   private readonly wrapper: HTMLElement;
   private distElement!: HTMLElement;
-
-  private items: NodeListOf<HTMLElement> | HTMLElement[];
 
   /**
    * Leaves this UI moved into `.stf__block` itself, and what they looked like
@@ -209,7 +208,7 @@ export class UI {
   ) {
     // C5: a strict-CSP host ships the exported stylesheet itself and tells
     // the engine not to try — an injected <style> there is dead on arrival.
-    if (setting.injectStyles) ensureFlipbookStyles();
+    if (setting.injectStyles) ensureStylesFor(inBlock);
 
     this.parentElement = inBlock;
 
@@ -241,10 +240,7 @@ export class UI {
     this.distElement = engineDiv('block');
     this.wrapper.append(this.distElement);
 
-    this.items = items;
-    for (const item of items) {
-      this.adopt(item);
-    }
+    this.adoptAll(items);
 
     this.setHandlers();
   }
@@ -521,17 +517,14 @@ export class UI {
   }
 
   /**
-   * Move a leaf into the block, remembering that we were the one who moved it
-   * and what it looked like beforehand.
+   * Move a leaf into the block, before `next`, remembering that we were the one
+   * who moved it and what it looked like beforehand.
    *
    * The snapshot has to be taken HERE, before the leaf is ever drawn: `draw()`
    * overwrites engine style on the first frame, so anything captured later is
    * the engine's own styling, not the consumer's.
    */
-  private adopt(item: HTMLElement): void {
-    const dist = this.distElement;
-    if (item.parentElement === dist) return;
-
+  private adopt(item: HTMLElement, next: ChildNode | null): void {
     if (!this.adopted.has(item)) {
       // Handed over from another UI: a second `loadFromHTML` with the same
       // pages builds this one while the old one still holds them. A snapshot
@@ -555,7 +548,7 @@ export class UI {
             item.classList.contains(name),
           ),
           // Captured HERE for the same reason the inline style is: after
-          // `appendChild` below the node's neighbours are the engine's, not the
+          // the move below the node's neighbours are the engine's, not the
           // consumer's, and the original position is unrecoverable.
           order: adoptions++,
           parent: item.parentNode,
@@ -564,7 +557,55 @@ export class UI {
       );
     }
 
-    dist.appendChild(item);
+    this.distElement.insertBefore(item, next);
+  }
+
+  /**
+   * Adopt the pages of one load, in order. `false` when a page ended it.
+   *
+   * Moving a page runs its `connectedCallback` and `disconnectedCallback`, and
+   * one that loads other pages, or destroys the engine, has replaced this load.
+   * Going on would take pages back out of the newer book.
+   *
+   * Tab and screen readers follow the DOM, so it has to follow the page order.
+   * A page new to the book goes in at its place. One that is in it already is
+   * moved only where the browser has `moveBefore`: any other way of moving it
+   * reloads its iframes and drops its focus and scroll offsets. A page this UI
+   * did not adopt is its owner's to move (React's portal), never ours.
+   */
+  private adoptAll(
+    items: NodeListOf<HTMLElement> | HTMLElement[],
+    generation = this.app[LOAD_GENERATION],
+  ): boolean {
+    const dist = this.distElement;
+    const placed: HTMLElement[] = [];
+
+    for (const item of items) {
+      const previous = placed[placed.length - 1];
+
+      if (item.parentElement !== dist) {
+        this.adopt(item, previous ? previous.nextSibling : dist.firstChild);
+      } else if (
+        previous &&
+        'moveBefore' in dist &&
+        item.compareDocumentPosition(previous) & item.DOCUMENT_POSITION_FOLLOWING
+      ) {
+        // The page with the focus stays and the others move around it: moving
+        // it would scroll the focused control back into view.
+        const stays = item.matches(':focus-within');
+        for (const page of stays ? placed : [item]) {
+          if (this.adopted.has(page)) {
+            dist.moveBefore(page, stays ? item : previous.nextSibling);
+          }
+          if (this.app[LOAD_GENERATION] !== generation) return false;
+        }
+      }
+
+      if (this.app[LOAD_GENERATION] !== generation) return false;
+      // Unless its own `connectedCallback` took it out again.
+      if (item.parentElement === dist) placed.push(item);
+    }
+    return true;
   }
 
   /**
@@ -576,31 +617,30 @@ export class UI {
     this.removeHandlers();
 
     const next = new Set<HTMLElement>(items);
+    const generation = this.app[LOAD_GENERATION];
 
-    // Drop only the leaves we adopted last time. `innerHTML = ''` also wiped
+    // Drop only the leaves we adopted, whichever load they came from: one that
+    // was superseded half way has left some. `innerHTML = ''` also wiped
     // the render's shadow elements, and it deletes nodes a framework may
     // still consider its own (React portals its pages in here).
-    for (const previous of Array.from(this.items)) {
+    for (const previous of Array.from(this.adopted.keys())) {
       // Only leaves we adopted are ours to delete. A framework that rendered
       // its page into the block still owns that node — removing it here is the
       // same stale-parent failure `clear()` used to cause, just on the other
       // side of the lifecycle. React removes its own pages; we must not.
-      if (!next.has(previous) && this.adopted.has(previous)) {
+      if (!next.has(previous)) {
         // Undress before dropping it: the consumer handed this node over and
         // may well keep and reuse it, and a detached node still carrying
         // `position:absolute` and a `clip-path` is the same U1 failure as one
         // handed back by `clear()`.
         this.undress(previous);
-        previous.remove();
         this.adopted.delete(previous);
+        previous.remove();
+        if (this.app[LOAD_GENERATION] !== generation) return;
       }
     }
 
-    for (const item of items) {
-      this.adopt(item);
-    }
-
-    this.items = items;
+    if (!this.adoptAll(items, generation)) return;
 
     this.setHandlers();
 
@@ -827,10 +867,10 @@ export class UI {
    * seen and pressing it turned the page.
    */
   private checkTarget(e: PointerEvent): boolean {
-    const path = e.composedPath().filter((node) => node instanceof Element);
+    const path = e.composedPath().filter(isElement);
 
     return (
-      !isOnScrollbar(e, path[0]) &&
+      !isOnScrollbar(e, path[0] as HTMLElement | undefined) &&
       !(
         this.app.getSettings().respectInteractiveContent &&
         path.some((node) => node.matches(FLIPBOOK_INTERACTIVE_SELECTOR))

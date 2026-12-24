@@ -29,6 +29,7 @@ import {
   type FlipbookEventMap,
 } from '@gullabs/flipbook-core';
 import { createPortal } from 'react-dom';
+import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
 import type {
   FlipBookHandle,
@@ -65,6 +66,18 @@ const snapshotOf = (engine: PageFlip): BookSnapshot => ({
   orientation: engine.getOrientation(),
   visiblePages: engine.getVisiblePages(),
 });
+
+/** Whether a turn takes time: the engine's own rule, which it does not export. */
+const turnsAnimate = (engine: PageFlip): boolean => {
+  const { flippingTime, respectReducedMotion } = engine.getSettings();
+  const reduced =
+    respectReducedMotion &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  return flippingTime > 0 && !reduced;
+};
+
+const SIZE_STYLES = HOST_STYLES.filter((name) => name !== 'display');
 
 /** The elements the engine holds, in page order. */
 const pagesIn = (engine: PageFlip): Array<HTMLElement | null> =>
@@ -301,13 +314,27 @@ function refOf(element: ReactElement): PageRef {
 /** Stable identity: a literal here would re-run the effect every render. */
 const EMPTY_ANCHORS: number[] = [0];
 
+interface PageList {
+  /** What React renders: one element per page, and two for a page in transition. */
+  list: ReactElement[];
+  /** How many pages that is. */
+  count: number;
+  /** For each component page, by key, whether the window wants its placeholder. */
+  lazy: Map<string, boolean>;
+  /** The indexes of the pages whose node to load is a separate placeholder. */
+  placeholders: Set<number>;
+}
+
 function wrapChildren(
   children: ReactNode,
   anchors: number[],
   lazyRadius: number | undefined,
   pagesPerSpread: number,
+  /** `PageList.lazy` of the pages the engine holds. */
+  loaded: ReadonlyMap<string, boolean>,
   refFor: (index: number, existing: PageRef) => (el: HTMLElement | null) => void,
-): ReactElement[] {
+  placeholderRefFor: (index: number) => (el: HTMLElement | null) => void,
+): PageList {
   // `lazyRadius` is documented in SPREADS, but the window used to be measured
   // in pages from the spread HEAD. In landscape that is off by a whole leaf:
   // with `lazyRadius={1}` on spread [2, 3], page 4 sits at distance 2 and page
@@ -326,67 +353,77 @@ function wrapChildren(
   // under any other React parent. Every child returns one, `null` and booleans
   // included: an empty slot is a blank page, and dropping it would renumber the
   // pages after it under readers' saved positions.
-  const list = Children.map(children, (child, index): ReactElement => {
+  //
+  // Only the scoped keys are taken from it. The child itself is used as it was
+  // written, because `map` hands back a copy and reads its `ref` to make one.
+  const leaves: ReactElement[] = [];
+  const keys = Children.map(children, (child) => {
+    leaves.push(isValidElement(child) ? child : <div>{child}</div>);
+    return <i key={isValidElement(child) ? child.key : undefined} />;
+  });
+  const list: ReactElement[] = [];
+  const lazy = new Map<string, boolean>();
+  const placeholders = new Set<number>();
+
+  leaves.forEach((leaf, index) => {
+    const key = String(keys?.[index]?.key);
     const far =
       lazyRadius !== undefined && Number.isFinite(lazyRadius)
         ? Math.min(...anchors.map((page) => Math.abs(index - page))) > reach
         : false;
-
-    // One identity per leaf, whether or not it is currently inside the lazy
-    // window. Keying placeholders `lazy-${index}` gave the same leaf two
-    // different identities, so crossing the window boundary UNMOUNTED and
-    // REMOUNTED its DOM node — `sameNodes` compares node references, so the
-    // load effect then rebuilt the whole PageCollection on every turn, which
-    // is precisely the mid-animation teardown the reference check exists to
-    // prevent.
-    const keyed = isValidElement(child) ? child : null;
-    const key = keyed?.key;
-
-    if (far) {
-      // Same element TYPE as the real page too, for the same reason: React
-      // replaces the node when the type changes, even under a stable key. The
-      // placeholder carries none of the page's own props, so its content stays
-      // unmounted — which is the point of lazy mounting. A component child has
-      // no host type to match, so that case still remounts; the escape is to
-      // give the page a host element of its own.
-      const type = typeof keyed?.type === 'string' ? keyed.type : 'div';
-      // ...and the page's own `className` / `style`. The engine adds its
-      // classes (`stf__item`, `--soft`, `--shown`) to this same node with
-      // `classList`; a placeholder without `className` made React rewrite the
-      // `class` attribute on the way in AND out of the window, wiping them —
-      // the `.stf__item::before` paper layer included. Equal props mean React
-      // never touches the attribute.
-      //
-      // `data-density` for a different reason: the engine reads it once, when
-      // the leaf is loaded, and a leaf loaded as a placeholder would stay soft.
-      const own = (keyed?.props ?? {}) as {
-        className?: unknown;
-        style?: unknown;
-        'data-density'?: unknown;
-      };
-
-      return createElement(type, {
+    const page = (): ReactElement =>
+      cloneElement(leaf as ReactElement<{ ref?: PageRef }>, {
         key,
+        ref: refFor(index, refOf(leaf)),
+      });
+    // The page's own `className` / `style`. The engine adds its classes
+    // (`stf__item`, `--soft`, `--shown`) to this same node with `classList`; a
+    // placeholder without `className` made React rewrite the `class` attribute
+    // on the way in AND out of the window, wiping them — the
+    // `.stf__item::before` paper layer included. Equal props mean React never
+    // touches the attribute.
+    //
+    // `data-density` for a different reason: the engine reads it once, when
+    // the leaf is loaded, and a leaf loaded as a placeholder would stay soft.
+    const own = leaf.props as {
+      className?: unknown;
+      style?: unknown;
+      'data-density'?: unknown;
+    };
+    const placeholder = (type: string, id: string, ref: PageRef): ReactElement =>
+      createElement(type, {
+        key: id,
         className: own.className,
         style: own.style,
         'data-density': own['data-density'],
         'data-flipbook-lazy': '1',
         'aria-hidden': 'true',
-        ref: refFor(index, null),
+        ref,
       });
+
+    // One identity per leaf, whether or not it is currently inside the lazy
+    // window: the same key and the same element TYPE. React replaces the node
+    // when either changes, and the load effect then has to rebuild the whole
+    // PageCollection. The placeholder carries none of the page's own props, so
+    // its content stays unmounted — which is the point of lazy mounting.
+    if (typeof leaf.type === 'string') {
+      list.push(far ? placeholder(leaf.type, key, refFor(index, null)) : page());
+      return;
     }
 
-    if (!isValidElement(child)) {
-      return <div ref={refFor(index, null)}>{child}</div>;
-    }
-
-    const element = child as ReactElement<{ ref?: PageRef }>;
-
-    return cloneElement(element, {
-      ref: refFor(index, refOf(element)),
-    });
+    // A component has no host type to match, so its placeholder is another
+    // node, under a key of its own. The one the engine holds stays mounted
+    // beside the one that is to replace it until the engine has let go of it:
+    // that waits for a turn to end, and React must not decide it by unmounting.
+    const held = loaded.get(key);
+    lazy.set(key, far);
+    if (far) placeholders.add(index);
+    if (!far || held === false) list.push(page());
+    if (far || held === true)
+      list.push(placeholder('div', `${key}/lazy`, placeholderRefFor(index)));
   });
-  return list ?? [];
+
+  return { list, count: leaves.length, lazy, placeholders };
 }
 
 export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookProps, 'ref'>>(
@@ -422,6 +459,10 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const engineRef = useRef<PageFlip | null>(null);
     /** Puts the engine's classes back after React rewrites a leaf's `class`. */
     const leafClasses = useRef<LeafClassGuard | null>(null);
+    /** The newest `style`, and the one the engine found on the root when it was built. */
+    const styleHold = useRef(style);
+    styleHold.current = style;
+    const builtStyle = useRef(style);
     const onPagesChangedHold = useRef(onPagesChanged);
     onPagesChangedHold.current = onPagesChanged;
     /**
@@ -429,6 +470,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * called its ref — see the children effect.
      */
     const slotsRef = useRef<Array<HTMLElement | null>>([]);
+    /** The same for the placeholders of component pages, which are nodes of their own. */
+    const placeholderSlots = useRef<Array<HTMLElement | null>>([]);
+    /** Which of the two the lazy window wants, for the pages now rendered. */
+    const placeholders = useRef<ReadonlySet<number>>(new Set());
+    /** `PageList.lazy` of the pages the engine holds. */
+    const loadedLazy = useRef<ReadonlyMap<string, boolean>>(new Map());
+    /** Set while the engine holds a page the window has moved past, for a turn's sake. */
+    const swapWaiting = useRef(false);
+    /** The pointers now pressed on the book. */
+    const pressed = useRef(new Set<number>());
     const childCount = useRef(0);
     /** Monotonic stamp; `pages.gen` matches once the filling commit has run. */
     const slotGeneration = useRef(0);
@@ -445,6 +496,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * and so every answer read from it, is new.
      */
     const [loads, setLoads] = useState(0);
+    /** Bumped when the engine has let go of pages kept mounted for it. */
+    const [releases, setReleases] = useState(0);
 
     /**
      * The page nodes, or a thrown error naming the child that could not be
@@ -457,7 +510,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const nodes: HTMLElement[] = [];
 
       for (let i = 0; i < childCount.current; i += 1) {
-        const node = slots[i];
+        const node = (placeholders.current.has(i) ? placeholderSlots.current : slots)[i];
         if (node == null) missing.push(i);
         else nodes.push(node);
       }
@@ -504,12 +557,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * changed, and a new one per render did that to a stable consumer ref on
      * every turn.
      */
-    const refFor = useCallback((index: number, existing: PageRef) => {
-      const cached = pageRefs.current[index];
-      if (cached?.existing === existing) return cached.ref;
-
-      const collect = (el: HTMLElement | null): void => {
-        slotsRef.current[index] = el;
+    const collectInto = useCallback(
+      (slots: { current: Array<HTMLElement | null> }, index: number, el: HTMLElement | null) => {
+        slots.current[index] = el;
         if (el?.parentElement) leafHomes.current.set(el, el.parentElement);
         // The list is already loaded, so this attach is not its commit: the
         // page component swapped its host element (a loading state, say). No
@@ -522,11 +572,26 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         ) {
           setReloads((n) => n + 1);
         }
-      };
-      const ref = composeRefs(collect, existing);
-      pageRefs.current[index] = { existing, ref };
-      return ref;
-    }, []);
+      },
+      [],
+    );
+    const refFor = useCallback(
+      (index: number, existing: PageRef) => {
+        const cached = pageRefs.current[index];
+        if (cached?.existing === existing) return cached.ref;
+
+        const ref = composeRefs((el) => collectInto(slotsRef, index, el), existing);
+        pageRefs.current[index] = { existing, ref };
+        return ref;
+      },
+      [collectInto],
+    );
+    const placeholderRefs = useRef<Array<((el: HTMLElement | null) => void) | undefined>>([]);
+    const placeholderRefFor = useCallback(
+      (index: number) =>
+        (placeholderRefs.current[index] ??= (el) => collectInto(placeholderSlots, index, el)),
+      [collectInto],
+    );
     /**
      * `pageFlip().destroy()` without unmount is a supported handle path (P3).
      * The engine-effect cleanup never runs, so `engineRef` would keep a dead
@@ -547,6 +612,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         const block = engine.getBlockElement();
         if (block === pageHostRef.current) return;
         sendHome(slotsRef.current);
+        sendHome(placeholderSlots.current);
         pageHostRef.current = block;
         setPageHost(block);
       },
@@ -560,6 +626,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       loadedNodes.current = null;
       if (engineRef.current === engine) {
         engineRef.current = null;
+      }
+      if (rootRef.current !== null) {
+        restoreOwnStyle(rootRef.current, builtStyle.current, styleHold.current, HOST_STYLES);
       }
       const host = pageHostRef.current;
       const active = typeof document === 'undefined' ? null : document.activeElement;
@@ -596,9 +665,10 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * book without it walked cleanly. Identity of a monotonic stamp is the only
      * thing that actually says "these slots belong to this list".
      */
-    const [pages, setPages] = useState<{ gen: number; list: ReactElement[] }>({
+    const [pages, setPages] = useState<{ gen: number } & Pick<PageList, 'list' | 'lazy'>>({
       gen: 0,
       list: [],
+      lazy: new Map(),
     });
     const [hydrated, setHydrated] = useState(false);
     /**
@@ -761,6 +831,44 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       [notify],
     );
 
+    /**
+     * Set while `onPageChange` is told where a controlled book opened, with
+     * whether a turn was refused meanwhile. The book has not been read yet and
+     * `page` still says where it is, so a turn asked for from inside that call
+     * would only be turned back, with the reader and the listener seeing both.
+     */
+    const opening = useRef<{ refused: boolean } | null>(null);
+    const refusedByOpening = useCallback((): boolean => {
+      if (opening.current === null) return false;
+      opening.current.refused = true;
+      return true;
+    }, []);
+    /** Report the opening, then, once, that it refused what was asked during it. */
+    const reportOpening = useCallback(
+      (engine: PageFlip): void => {
+        const call = { refused: false };
+        opening.current = call;
+        try {
+          notify('onPageChange', snapshotOf(engine));
+        } finally {
+          try {
+            if (call.refused) {
+              reportRejection({
+                reason: 'superseded',
+                direction: null,
+                targetPage: null,
+                landedOn: engine.getPageCount() > 0 ? engine.getCurrentPageIndex() : null,
+              });
+            }
+          } finally {
+            // Last: a listener that asks again from the report is refused too.
+            opening.current = null;
+          }
+        }
+      },
+      [notify, reportRejection],
+    );
+
     /** Counts engine events, so that `askEngine` can tell whether one fired. */
     const engineEvents = useRef(0);
     /**
@@ -823,6 +931,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           return false;
         }
 
+        // An animated `flipToPage` is let through: it has always turned the book
+        // from here, and a consumer who follows it ends up on that page.
+        if (
+          !(animate && turnsAnimate(engine)) &&
+          !engine.getVisiblePages().includes(page) &&
+          refusedByOpening()
+        ) {
+          return false;
+        }
+
         let outcome: ReturnType<typeof askEngine>;
         try {
           outcome = askEngine(engine, page, animate);
@@ -853,7 +971,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         }
         return outcome === 'moved';
       },
-      [askEngine, reportRejection],
+      [askEngine, refusedByOpening, reportRejection],
     );
 
     const runRelative = useCallback(
@@ -880,12 +998,13 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           });
           return false;
         }
+        if (refusedByOpening()) return false;
 
         return direction === 'next'
           ? engine.flipNext(corner ?? FlipCorner.TOP)
           : engine.flipPrev(corner ?? FlipCorner.TOP);
       },
-      [reportRejection],
+      [refusedByOpening, reportRejection],
     );
 
     const handle: FlipBookHandle = useMemo(
@@ -971,7 +1090,15 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // The slots are not cleared here either. React nulls a slot when it
       // detaches that page and fills it when it attaches one, so between
       // commits they describe exactly what is in the DOM.
-      const next = wrapChildren(children, lazyAnchors, lazyRadius, pagesPerSpread, refFor);
+      const next = wrapChildren(
+        children,
+        lazyAnchors,
+        lazyRadius,
+        pagesPerSpread,
+        loadedLazy.current,
+        refFor,
+        placeholderRefFor,
+      );
 
       // P2. NO WARNING HERE any more.
       //
@@ -985,9 +1112,10 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // throws `DETACHED_PAGE` naming the index when it is. That is the signal;
       // this heuristic was a worse version of it fired earlier.
       const gen = (slotGeneration.current += 1);
-      childCount.current = next.length;
-      setPages({ gen, list: next });
-    }, [children, lazyAnchors, lazyRadius, pagesPerSpread, refFor]);
+      childCount.current = next.count;
+      placeholders.current = next.placeholders;
+      setPages({ gen, list: next.list, lazy: next.lazy });
+    }, [children, lazyAnchors, lazyRadius, pagesPerSpread, refFor, placeholderRefFor, releases]);
 
     const handlersBoundRef = useRef(false);
     /**
@@ -1124,6 +1252,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
               setControlledRetry((n) => n + 1);
             }
           }
+          if (e.data.state === 'read' && swapWaiting.current) setReloads((n) => n + 1);
           notify('onChangeState', e.data);
         });
         flip.on('ready', () => {
@@ -1204,6 +1333,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         root,
         resumed === undefined ? settings : { ...settings, initialPage: resumed },
       );
+      builtStyle.current = style;
       retiredRef.current = false;
       engineRef.current = engine;
       const guard = guardLeafClasses(engine);
@@ -1238,7 +1368,15 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           resume.current = { key: remountKey, page: engine.getCurrentPageIndex() };
         }
         guard.stop();
+        // This runs after React has committed the render that caused it, so the
+        // root already carries that render's `style`, and `destroy()` puts an
+        // older one back. `display` is kept as it stands rather than taken from
+        // `style`: React hides a book in `<Activity>` with it.
+        const display = root.style.getPropertyValue('display');
+        const priority = root.style.getPropertyPriority('display');
         engine.destroy();
+        root.style.setProperty('display', display, priority);
+        restoreOwnStyle(root, builtStyle.current, styleHold.current, SIZE_STYLES);
 
         // Put the leaves back under the block React still records as their
         // parent. `destroy()` "restores" adopted leaves to where they were
@@ -1296,7 +1434,13 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       } = pickSettings(props, true);
       const liveSettings: Partial<LiveSetting> = live;
 
+      const wasAutoSized = engine.getSettings().autoSize;
       engine.updateSettings(liveSettings);
+      // Leaving `autoSize` hands back the width the engine was built over.
+      if (wasAutoSized && !engine.isDestroyed() && !engine.getSettings().autoSize) {
+        const root = rootRef.current;
+        if (root) restoreOwnStyle(root, builtStyle.current, style, ['width', 'maxWidth']);
+      }
       // settings object is rebuilt each render; identity is not load-bearing.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [
@@ -1331,6 +1475,39 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       props.minHeight,
       props.maxHeight,
     ]);
+
+    // A press is the start of a click or a drag, and a load makes the engine
+    // forget it. The engine does not say that it holds one, so the lazy window
+    // is told here to wait for the release as it does for a turn.
+    useEffect(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const held = pressed.current;
+      const press = (event: PointerEvent): void => {
+        held.add(event.pointerId);
+      };
+      const release = (event: PointerEvent): void => {
+        if (!held.delete(event.pointerId) || !swapWaiting.current) return;
+        // Not at once: React may flush this before the engine hears the release.
+        setTimeout(() => setReloads((n) => n + 1));
+      };
+      // A release outside the window may never be heard of.
+      const move = (event: PointerEvent): void => {
+        if (event.buttons === 0) release(event);
+      };
+      // Capturing, because a page may stop its own events.
+      root.addEventListener('pointerdown', press, true);
+      window.addEventListener('pointerup', release, true);
+      window.addEventListener('pointercancel', release, true);
+      window.addEventListener('pointermove', move, true);
+      return () => {
+        held.clear();
+        root.removeEventListener('pointerdown', press, true);
+        window.removeEventListener('pointerup', release, true);
+        window.removeEventListener('pointercancel', release, true);
+        window.removeEventListener('pointermove', move, true);
+      };
+    }, []);
 
     useEffect(() => {
       const engine = engineRef.current;
@@ -1379,7 +1556,38 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // (every flip causes one) hands us new React elements but the SAME DOM
       // nodes; rebuilding there tore down the PageCollection on every turn,
       // mid-animation, and emitted a spurious `collectionRebuild`.
-      if (sameNodes(loadedNodes.current, nodes)) {
+      const previous = loadedNodes.current;
+      if (sameNodes(previous, nodes)) {
+        swapWaiting.current = false;
+        loadedLazy.current = pages.lazy;
+        // The window went back to where it was before the swap could be made.
+        if (pages.list.length > nodes.length) setReleases((n) => n + 1);
+        return;
+      }
+
+      // Only the lazy window moved, and a load would abandon the turn it moved
+      // under. Everything the engine holds is still mounted, so the turn plays
+      // on and its `read` brings us back here. A turn to a new `page` replaces
+      // the one in flight anyway, and must not arrive at an empty page.
+      const heading =
+        controlledPage !== undefined &&
+        controlledPage !== controlledTurn.current &&
+        !engine.getVisiblePages().includes(controlledPage) &&
+        previous?.[controlledPage] !== nodes[controlledPage];
+      swapWaiting.current =
+        !heading &&
+        (engine.isAnimating() || engine.getState() === 'user_fold' || pressed.current.size > 0) &&
+        previous?.length === nodes.length &&
+        previous.every(
+          (node, i) =>
+            node === nodes[i] ||
+            node === slotsRef.current[i] ||
+            node === placeholderSlots.current[i],
+        );
+      if (swapWaiting.current) {
+        // Out of sight until then, as a leaf that is not on screen is. In the
+        // page's flow they would show under the book.
+        for (const node of nodes) node.classList.add('stf__item');
         return;
       }
 
@@ -1409,7 +1617,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           announcements.push(() => {
             if (!openingUnreported.current) return;
             openingUnreported.current = false;
-            notify('onPageChange', snapshotOf(engine));
+            reportOpening(engine);
           });
         }
       } finally {
@@ -1426,6 +1634,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // children are what the consumer rendered: hand them over again. There is
       // no turn left to abandon, so nothing can come in between this time.
       if (loadedNodes.current !== nodes) setReloads((n) => n + 1);
+      loadedLazy.current = pages.lazy;
+      // The engine has let go of the pages kept mounted for it.
+      if (pages.list.length > nodes.length) setReleases((n) => n + 1);
       // Replacing the pages abandoned any turn; the controlled effect re-runs.
       controlledTurn.current = null;
       resume.current = null;
@@ -1460,7 +1671,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       readNodes,
       retireIfDestroyed,
       release,
-      notify,
+      reportOpening,
       controlledPage,
       reloads,
     ]);
@@ -1500,7 +1711,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (!pageHost || pageCount <= 0 || pages.list.length === 0) return;
       if (pages.gen !== slotGeneration.current) return;
 
-      const nodes = readNodes();
+      // The pages the engine holds, which are not yet the rendered ones while a
+      // turn keeps the lazy window waiting.
+      const nodes = swapWaiting.current ? (loadedNodes.current ?? []) : readNodes();
       if (nodes.length === 0) return;
 
       const visible = new Set(visiblePages);

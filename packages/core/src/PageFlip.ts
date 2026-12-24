@@ -14,6 +14,7 @@ import {
   VISIBLE_PAGES,
   ADOPT_ORIENTATION,
   INVALIDATE_FOLD_GEOMETRY,
+  LOAD_GENERATION,
   DROP_POINTER_GESTURE,
   EMIT_PAGE_INDEX,
   EMIT_STATE,
@@ -194,8 +195,10 @@ export class PageFlip extends EventObject {
    * (attach, replacePages, updateFromHtml, clear, load). Kept so a future
    * async attach path cannot re-introduce the stale-continuation class of bug
    * the counter was added to prevent; HTML paths claim a generation too.
+   *
+   * See {@link LOAD_GENERATION} for the other reader.
    */
-  private loadGeneration = 0;
+  public [LOAD_GENERATION] = 0;
 
   /**
    * Create a new PageFlip instance
@@ -266,6 +269,7 @@ export class PageFlip extends EventObject {
    */
   public destroy(): void {
     this.destroyed = true;
+    this.nextGeneration();
 
     // L8. From here on a listener error cannot abort the teardown — it is
     // reported on the next task instead of thrown. Everything below this line
@@ -640,6 +644,11 @@ export class PageFlip extends EventObject {
     //
     // And it carried no `pageCount`, so it could not render "page 1 of N".
     // Both events now carry the full snapshot.
+    //
+    // Not on an engine that is gone: `render.start()` announces
+    // `changeOrientation` and `show()` can announce `flip`, and a listener may
+    // have destroyed the book from either.
+    if (this.isDestroyed()) return;
     ui.update();
 
     // The announcement reads the resolved index itself, not one taken at
@@ -698,20 +707,16 @@ export class PageFlip extends EventObject {
 
   /** Claim the next generation; the caller's continuation must still match it. */
   private nextGeneration(): number {
-    this.loadGeneration += 1;
-    return this.loadGeneration;
+    this[LOAD_GENERATION] += 1;
+    return this[LOAD_GENERATION];
   }
 
   /**
    * Whether a listener has destroyed the engine, or replaced its pages, since
    * `generation` was claimed.
-   *
-   * A method, not a field read: `dispatch` runs consumer code, and TypeScript
-   * would narrow `this.destroyed` from a first check and then report the second
-   * as always-false.
    */
   private superseded(generation: number): boolean {
-    return this.destroyed || this.loadGeneration !== generation;
+    return this[LOAD_GENERATION] !== generation;
   }
 
   /**
@@ -781,20 +786,28 @@ export class PageFlip extends EventObject {
     const ui = this.uiOrThrow;
     const render = this.renderOrThrow;
     const previous = this.pagesOrThrow;
-    // PF3: `resolvedPageIndex`, not `getCurrentPageIndex()`.
-    // `PageCollection.destroy()` empties the page array but leaves
-    // `currentPageIndex` where it was, so a `clear()` — which announces page 0
-    // to the consumer — followed by `updateFromHtml(pages)` carried the index
-    // of the emptied collection into the new book and opened it on the page
-    // `clear()` had just said it was no longer on. This helper exists for
-    // exactly that and every other index-reporting path here already uses it.
-    const current = this.resolvedPageIndex(previous);
 
     // P2 / I9: without this, a drag interrupted by an update left the state at
     // `USER_FOLD` with a calc still holding `flippingPage` / `bottomPage` from
     // the destroyed collection, and the next pointer move went on folding pages
     // that were no longer in the book.
     this.swapPages((generation) => {
+      // The pages first, while the outgoing collection is still whole. Adopting
+      // a page runs its `connectedCallback`, which may load other pages or
+      // destroy the engine. Then this update is over, and the newer load has
+      // found the book, and the page the reader is on, as they were.
+      ui.updateItems(items);
+      if (this.superseded(generation)) return;
+
+      // PF3: `resolvedPageIndex`, not `getCurrentPageIndex()`.
+      // `PageCollection.destroy()` empties the page array but leaves
+      // `currentPageIndex` where it was, so a `clear()` — which announces page 0
+      // to the consumer — followed by `updateFromHtml(pages)` carried the index
+      // of the emptied collection into the new book and opened it on the page
+      // `clear()` had just said it was no longer on. This helper exists for
+      // exactly that and every other index-reporting path here already uses it.
+      const current = this.resolvedPageIndex(previous);
+
       // CAPTURED BEFORE `destroy()`, which empties the collection in place — the
       // same property C2 turned on. Asking afterwards returns 0 for EVERY
       // replacement, so a live content refresh jumped back to `initialPage` and
@@ -806,7 +819,12 @@ export class PageFlip extends EventObject {
       const pages = new HTMLPageCollection(this, render, ui.getDistElement(), items);
       this.pages = pages;
 
-      // NF2. ADOPT BEFORE LOADING, and the order is the whole fix.
+      // A turn a page asked for as it was adopted was the outgoing book's. Its
+      // `read` is announced over an empty collection, which refuses another.
+      this.abandonInFlightTurn();
+      if (this.superseded(generation)) return;
+
+      // NF2. ADOPT (above) BEFORE LOADING, and the order is the whole fix.
       //
       // `UI.adopt` snapshots which engine classes a leaf ALREADY carried, so
       // that `destroy()` hands back a node the consumer authored rather than
@@ -827,7 +845,6 @@ export class PageFlip extends EventObject {
       // and stamps classes onto it. It never inspects the node's parent, and the
       // collection was handed `ui.getDistElement()` at construction above, which
       // exists either way.
-      ui.updateItems(items);
       pages.load();
       render.reload();
 
@@ -907,17 +924,18 @@ export class PageFlip extends EventObject {
     // the getter stays honest about what is actually in force) and reported
     // once, and only when it actually DIFFERS — echoing back the current value
     // is not a mistake and must stay silent.
-    const asAny = partial as Partial<FlipOptions>;
-    const refused = CONSTRUCTION_TIME_SETTINGS.filter(
-      (key) =>
-        key in asAny &&
-        asAny[key] !== undefined &&
-        (asAny[key] as unknown) !== (this.setting[key] as unknown),
-    );
+    //
+    // Kept out whatever the value. An `undefined` here is "not given"; merged, it
+    // would read as "back to the default", which is what it means for a live
+    // setting, and the next `updateFromHtml` would build the book from that.
     const effective: Partial<FlipOptions> = { ...partial };
+    const refused = CONSTRUCTION_TIME_SETTINGS.filter((key) => {
+      const asked = effective[key];
+      delete effective[key];
+      return asked !== undefined && asked !== this.setting[key];
+    });
 
     if (refused.length > 0) {
-      for (const key of refused) delete effective[key];
       console.warn(
         `[flipbook] updateSettings ignored construction-time setting(s): ${refused.join(', ')}. ` +
           'These are read once when the book is built; rebuild the PageFlip instance to change them.',
@@ -1430,8 +1448,9 @@ export class PageFlip extends EventObject {
       // Only the engine's own typed failures (a corrupt spread, an index
       // guard) become a rejection. Anything else — a TypeError from the
       // renderer — is a real defect, and swallowing it into a silent `false`
-      // would hide it from the consumer and from us.
-      if (!(err instanceof PageFlipError)) throw err;
+      // would hide it from the consumer and from us. So is a typed error that a
+      // listener threw while the turn ran: the page may well have moved.
+      if (!(err instanceof PageFlipError) || err === this.listenerError) throw err;
 
       this.dispatch('turnRejected', {
         ...context,
@@ -1878,7 +1897,7 @@ export class PageFlip extends EventObject {
     } else if (this.isUserTouch) {
       if (distanceBetween(this.mousePosition, pos) > 5) {
         this.isUserMove = true;
-        this.flipController?.fold(pos);
+        this.flipController?.fold(pos, this.mousePosition);
       }
     }
   }

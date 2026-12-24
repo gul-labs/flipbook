@@ -172,6 +172,12 @@ export const GET_FLIP = Symbol('flipbook.getFlip');
 export const VISIBLE_PAGES = Symbol('flipbook.visiblePages');
 
 /**
+ * Which load the book is on. `UI` compares it while it adopts pages: a page's
+ * own `connectedCallback` can start a newer one, or destroy the engine.
+ */
+export const LOAD_GENERATION = Symbol('flipbook.loadGeneration');
+
+/**
  * Re-bases the collection on another spread WITHOUT showing it. `Flip`'s seam,
  * used to select the two leaves of a turn and to re-base before a commit.
  *

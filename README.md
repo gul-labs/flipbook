@@ -97,12 +97,12 @@ Measured from the published artifacts, both terser-minified, zero runtime depend
 |                                      | raw (min) |    gzip |  brotli |
 | ------------------------------------ | --------: | ------: | ------: |
 | `page-flip@2.0.7` (upstream)         |   44.1 kB | 10.4 kB |  9.3 kB |
-| `@gullabs/flipbook-core` HTML engine |   67.5 kB | 19.3 kB | 17.2 kB |
+| `@gullabs/flipbook-core` HTML engine |   69.2 kB | 19.9 kB | 17.7 kB |
 
 Larger than upstream because of RTL, reduced motion, typed errors, validation,
 and the portrait back-curl fix. This is not a smaller drop-in replacement; it is
-a maintained one. CI ceilings on the packed HTML engine are **68 kB raw /
-17.2 kB brotli / 19.4 kB gzip** (see [`docs/QUALITY.md`](./docs/QUALITY.md)).
+a maintained one. CI ceilings on the packed HTML engine are **70 kB raw /
+18 kB brotli / 20.2 kB gzip** (see [`docs/QUALITY.md`](./docs/QUALITY.md)).
 
 Reproduce with `npm pack page-flip@2.0.7` and `pnpm build && pnpm size`.
 

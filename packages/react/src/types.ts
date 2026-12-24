@@ -165,6 +165,11 @@ export type HTMLFlipBookProps = {
   /**
    * Mount only leaves within this many spreads of the current one, and of the
    * controlled `page` while the book is turning to it.
+   *
+   * A page that is a component gets its content when the book comes to rest, so
+   * a reader who turns again before that can pass a blank page. With a radius
+   * of 2 or more, or a host element (`<div>`) around the component, the next
+   * page is ready.
    */
   lazyRadius?: number;
   /** Accessible name for the book. */

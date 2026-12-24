@@ -119,7 +119,12 @@ console.log(`html-engine.js ${files.join('+')} ${bytes} B (${(bytes / 1000).toFi
 // 19.26 kB gzip by size-limit. Merging duplicated shadow and clip-path code
 // took about 1.4 kB off raw. Owner approved 68 / 17.2 / 19.4 kB: raw DOWN from
 // 69, transfer up for the fixes.
-const RAW_ALARM_BYTES = 68_000;
+// 2026-12-23, later: fixes for the defects that audit had only recorded
+// (FB-D2 to FB-D14: fold copy scroll and <select> state, DOM order, shadow
+// roots and iframes, drags from the press point): 69.16 kB raw / 17.72 kB
+// brotli / 19.93 kB gzip by size-limit. Owner approved raising the ceilings;
+// set to 70 / 18 / 20.2 kB.
+const RAW_ALARM_BYTES = 70_000;
 
 if (bytes > RAW_ALARM_BYTES) {
   console.error(

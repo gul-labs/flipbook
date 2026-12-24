@@ -73,7 +73,7 @@ export const FLIPBOOK_CSS =
   // sighted keyboard user then focused a control they could not see. The
   // accessibility contract held either way (the controls stay in the a11y tree
   // and the tab order), but the visible affordance is the point of revealing
-  // them at all. This sheet is injected once per document.
+  // them at all. This sheet is injected once per root.
   '[data-flipbook-kb]:focus{outline:none}' +
   '[data-flipbook-kb]:focus-visible{outline:2px solid #2563eb;outline-offset:2px}' +
   '[data-flipbook-controls]:focus-within{position:static!important;width:auto!important;' +
@@ -86,11 +86,25 @@ export function ensureFlipbookStyles(): void {
   if (typeof document === 'undefined') {
     return;
   }
-  if (document.head.querySelector(`style[${STYLE_ATTR}]`)) {
+  ensureStylesFor(document);
+}
+
+/**
+ * Inject the stylesheet, once, where it applies to `node`: into the shadow root
+ * it is in, or else the head of its document.
+ */
+export function ensureStylesFor(node: Node): void {
+  const root = node.getRootNode();
+  // Only a document has no `ownerDocument`.
+  const doc = root.ownerDocument ?? (root as Document);
+  // Not `instanceof ShadowRoot`: every iframe has a class of its own.
+  const target = root.nodeType === 11 && 'host' in root ? (root as ShadowRoot) : doc.head;
+
+  if (target.querySelector(`style[${STYLE_ATTR}]`)) {
     return;
   }
-  const style = document.createElement('style');
+  const style = doc.createElement('style');
   style.setAttribute(STYLE_ATTR, '');
   style.textContent = FLIPBOOK_CSS;
-  document.head.appendChild(style);
+  target.appendChild(style);
 }
