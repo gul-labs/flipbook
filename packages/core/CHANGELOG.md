@@ -1,5 +1,20 @@
 # @gullabs/flipbook-core
 
+## 3.2.3
+
+### Patch Changes
+
+- 85fe036: Fixes from an audit of turn ownership and the React binding.
+
+  Core: releasing a drag or hover no longer finishes a programmed turn; portrait jumps back from a hard leaf show the destination; `read` listeners that destroy or reload the book during a swap are honoured; instant turns judge the boundary after settling the running one; a cleared book has nowhere to turn; `once` runs once; `getPageElement` returns `null` for a non-integer index.
+
+  React: controlled `page` stays correct when children, layout or the engine change; changing `className` on a page keeps the engine's classes; page ref cleanups are called; `lazyRadius` and the live region follow the book; no `ref` warning on React 18.
+
+  Behaviour to check when upgrading: `onReady` and `onLoaded` of a controlled book now report the spread that shows `page` instead of the page before the opening jump; the opening `onPageChange` still follows. Emptying the book now calls `onPagesChanged`. See the changelog for the full list.
+
+- 85fe036: Input, rendering and teardown fixes: page content hears mouse clicks again; controls in shadow roots, image maps and SVG links no longer turn the page, nor do scrollbar drags, pen side buttons or Control-click on a Mac; hard pages turn about the correct edge in right-to-left portrait books and their shadows line up with the book; the fold copy no longer disturbs radio groups, `<details>` groups or form data; a second `loadFromHTML` works; `destroy()` puts pages back in their original order; the engine loads under Trusted Types.
+- 2f54414: Rebuilt on a refreshed toolchain (pnpm 12, Node 26 in CI, current dev dependencies). The toolchain refresh itself changes no API or behaviour. It leaves the shipped CSS unchanged; its only source edits in the core JavaScript are three null-checked comparisons in the renderer and the leaf-restore path, rewritten as equivalent optional chains (`a?.b === c` where `c` is never `undefined`), required by typescript-eslint's `prefer-optional-chain`. The `.d.ts` files export the same names, but list the type-only ones in a separate `export type { … }` statement (emitted by the newer bundler), and the `devDependencies` recorded in each `package.json` are newer. Release builds now check after publishing that every published version carries an npm provenance attestation.
+
 ## 3.2.2
 
 ### Patch Changes
