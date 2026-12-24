@@ -136,3 +136,90 @@ test('a turn made by the control that loses the focus wins', async ({ lab }) => 
   expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1, 3]);
   await expect(lab.page.locator('#root > *')).toBeFocused();
 });
+
+for (const where of ['page', 'iframe', 'shadow root'] as const) {
+  test(`a consumer that focuses something else on a turn keeps it there (${where})`, async ({
+    lab,
+  }) => {
+    await lab.open({ count: 6, where, props: { flippingTime: 200 } }, 'real');
+    await lab.page.evaluate(() => {
+      const { lab: book } = window;
+      const outside = document.createElement('button');
+      outside.id = 'outside';
+      document.body.prepend(outside);
+      const control = book.container().querySelector<HTMLElement>('[data-n="0"] button')!;
+      control.focus();
+      book.onTurn = () => {
+        control.remove();
+        outside.focus();
+      };
+      book.book().flipNext();
+    });
+    await expect.poll(() => lab.at()).toBe(1);
+    await expect.poll(() => lab.state()).toBe('read');
+    await lab.page.waitForTimeout(100);
+    await expect(lab.page.locator('#outside')).toBeFocused();
+  });
+}
+
+for (const { what, turn, onTurn, onBlur, changes, at, focus } of [
+  {
+    what: 'turning on from `blur`',
+    turn: 'turnToPage',
+    onTurn: null,
+    onBlur: 3,
+    changes: [1, 3],
+    at: 3,
+    focus: '#root > *',
+  },
+  {
+    what: 'turning back from `onPageChange`',
+    turn: 'flipNext',
+    onTurn: 0,
+    onBlur: null,
+    changes: [1, 0],
+    at: 0,
+    focus: '[data-n="0"] button',
+  },
+  {
+    what: 'turning back from `blur`',
+    turn: 'flipNext',
+    onTurn: null,
+    onBlur: 0,
+    changes: [1, 0],
+    at: 0,
+    focus: '[data-n="0"] button',
+  },
+] as const) {
+  test(`${what} is not undone by a render inside \`onPageChange\``, async ({ lab }) => {
+    const props = { flippingTime: 200 };
+    await lab.open({ count: 6, controlledFrom: 0, renderAtOnce: true, props }, 'real');
+    const control = lab.page.getByRole('button', { name: 'go 0' });
+    await control.focus();
+    await control.evaluate(
+      (button, plan) => {
+        const { lab: book } = window;
+        let blurs = 0;
+        button.addEventListener('blur', () => {
+          blurs += 1;
+          button.dataset['blurs'] = String(blurs);
+          if (plan.onBlur !== null && blurs === 1) book.book().turnToPage(plan.onBlur);
+        });
+        const { onTurn } = plan;
+        if (onTurn !== null) book.onTurn = (page) => page === 1 && book.book().turnToPage(onTurn);
+        book.changes.length = 0;
+        if (plan.turn === 'flipNext') book.book().flipNext();
+        else book.book().turnToPage(1);
+      },
+      { turn, onTurn, onBlur },
+    );
+    await expect.poll(() => lab.page.evaluate(() => window.lab.changes)).toEqual(changes);
+    await lab.page.waitForTimeout(300);
+    expect(await lab.at()).toBe(at);
+    await expect(lab.page.locator(focus)).toBeFocused();
+    const blurs = await lab.page.evaluate(
+      () => document.querySelector<HTMLElement>('[data-blurs]')?.dataset['blurs'] ?? null,
+    );
+    expect(blurs).toBe(onBlur === null ? null : '1');
+  });
+}

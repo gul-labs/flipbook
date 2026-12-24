@@ -14,6 +14,7 @@ import {
   type HTMLAttributes,
   type ReactElement,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { HTMLFlipBook, type FlipBookHandle, type TurnRejected } from '@gullabs/react-flipbook';
 
@@ -29,6 +30,8 @@ export interface BookConfig {
   where?: 'page' | 'iframe' | 'shadow root';
   /** A `page` prop that starts here and follows `onPageChange`. */
   controlledFrom?: number;
+  /** Render from inside `onPageChange`, as a store or a router can have it. */
+  renderAtOnce?: boolean;
   /** Call `flipNext()` from the first `onPageChange`. */
   turnOnOpening?: boolean;
   props?: Partial<Omit<ComponentProps<typeof HTMLFlipBook>, 'children' | 'ref' | 'page'>>;
@@ -51,6 +54,8 @@ export interface Lab {
   rejected: TurnRejected[];
   /** What `turnOnOpening` got back. */
   openingTurn: boolean | null;
+  /** Called in `onPageChange`, last. */
+  onTurn: ((page: number) => void) | null;
 }
 
 /** Real time: a test stops the page's clock only after this has loaded. */
@@ -102,10 +107,12 @@ function book(page?: number): ReactElement {
       ref={ref}
       onPageChange={(moved) => {
         lab.changes.push(moved.page);
-        follow(moved.page);
+        if (config.renderAtOnce === true) flushSync(() => follow(moved.page));
+        else follow(moved.page);
         if (turnOnOpening && lab.openingTurn === null) {
           lab.openingTurn = lab.book().flipNext();
         }
+        lab.onTurn?.(moved.page);
       }}
       onTurnRejected={(info) => lab.rejected.push(info)}
     >
@@ -172,6 +179,7 @@ const lab: Lab = {
   changes: [],
   rejected: [],
   openingTurn: null,
+  onTurn: null,
 };
 
 declare global {

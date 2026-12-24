@@ -74,6 +74,9 @@ function frames(ticks = 200): void {
   }
 }
 
+/** The book moves the focus then, before a browser paints, and not earlier. */
+const endOfTask = () => act(async () => Promise.resolve());
+
 /** The pages whose content is mounted now, and those that ever were. */
 const live = new Set<number>();
 const everLive = new Set<number>();
@@ -858,11 +861,12 @@ describe.each(['iframe', 'shadow root'])('a book in an %s', (where) => {
     }
   });
 
-  test('keeps the focus in the book when its page turns away', () => {
+  test('keeps the focus in the book when its page turns away', async () => {
     const ref = mount();
     act(() => container.querySelector('button')!.focus());
     act(() => void ref.current!.flipNext());
     frames();
+    await endOfTask();
     expect(tree.activeElement).toBe(container.firstElementChild);
   });
 
@@ -1092,7 +1096,7 @@ describe.each([{ strict: false }, { strict: true }])(
   },
 );
 
-test('a page that takes the focus as it is mounted gives it to the book, not to nobody', () => {
+test('a page that takes the focus as it is mounted gives it to the book, not to nobody', async () => {
   const ref = newRef();
   const Focusing = forwardRef<HTMLDivElement, { n: number }>(function Focusing({ n }, hostRef) {
     return (
@@ -1112,7 +1116,13 @@ test('a page that takes the focus as it is mounted gives it to the book, not to 
   act(() => void ref.current!.flipNext());
   frames(5);
   act(() => void ref.current!.flipNext());
+  const page = view.container.querySelectorAll('input')[2]!.parentElement!;
+  expect(document.activeElement).toBe(page.firstElementChild);
+  expect(page.classList.contains('stf__item')).toBe(false);
+  await endOfTask();
   expect(document.activeElement).toBe(view.container.firstElementChild);
+  expect(page.style.display).toBe('none');
+  expect(page.hasAttribute('inert')).toBe(true);
 });
 
 test('a page the engine has let go of does not show before it is unmounted', () => {
@@ -1540,7 +1550,7 @@ describe('an observer that undoes the hiding of a waiting page', () => {
         if (!hidden || page.classList.contains('stf__item')) continue;
         undone += 1;
         // Instead of a test that never ends.
-        if (undone < 5000) undo(page);
+        if (undone < 50_000) undo(page);
       }
     });
     observer.observe(view.container, {
@@ -1554,7 +1564,7 @@ describe('an observer that undoes the hiding of a waiting page', () => {
       (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
     )!;
     expect(undone).toBeGreaterThan(10);
-    expect(undone).toBeLessThan(500);
+    expect(undone).toBeLessThan(2000);
     expect(waiting.style.visibility).toBe('hidden');
     expect(waiting.style.position).toBe('absolute');
     observer.disconnect();
@@ -1566,31 +1576,151 @@ describe('an observer that undoes the hiding of a waiting page', () => {
   });
 });
 
-test('a page that writes its style on every frame stays hidden, however long', async () => {
-  const ref = newRef();
-  const view = render(
-    <HTMLFlipBook {...base} ref={ref}>
-      {components(8)}
-    </HTMLFlipBook>,
-  );
-  frames();
-  act(() => void ref.current!.flipNext());
-  frames(5);
-  act(() => void ref.current!.flipNext());
-  const waiting = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
-    (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
-  )!;
-  for (let frame = 0; frame < 250; frame += 1) {
-    waiting.style.cssText = 'opacity: 0.5';
-    waiting.removeAttribute('inert');
-    // A task, as every frame is.
-    await new Promise((resolve) => setTimeout(resolve));
-    expect(waiting.style.display).toBe('none');
-    expect(waiting.hasAttribute('inert')).toBe(true);
+describe('a waiting page that writes its own attributes', () => {
+  function waitingPage() {
+    const ref = newRef();
+    const view = render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {components(8)}
+      </HTMLFlipBook>,
+    );
+    frames();
+    act(() => void ref.current!.flipNext());
+    frames(5);
+    act(() => void ref.current!.flipNext());
+    const page = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
+      (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
+    )!;
+    const expectHidden = () => {
+      expect(page.style.display).toBe('none');
+      expect(page.hasAttribute('inert')).toBe(true);
+    };
+    expectHidden();
+    /** Each write is seen, and answered, before the next. */
+    const rewrite = async (times: number) => {
+      for (let i = 0; i < times; i += 1) {
+        page.style.cssText = 'opacity: 0.5';
+        page.removeAttribute('inert');
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+    };
+    return { page, expectHidden, rewrite };
   }
-  frames();
-  expect(waiting.style.display).toBe('');
-  expect(waiting.style.opacity).toBe('0.5');
+  const timers = () => new Promise((resolve) => setTimeout(resolve));
+
+  test('on every frame stays hidden, however long, and gets its styles back', async () => {
+    const { page, expectHidden, rewrite } = waitingPage();
+    for (let frame = 0; frame < 250; frame += 1) {
+      await rewrite(1);
+      await timers();
+      expectHidden();
+    }
+    frames();
+    expect(page.style.display).toBe('');
+    expect(page.style.opacity).toBe('0.5');
+  });
+
+  test('nearly to the limit is given all of it again after a timer', async () => {
+    const { expectHidden, rewrite } = waitingPage();
+    for (let round = 0; round < 3; round += 1) {
+      await rewrite(950);
+      expectHidden();
+      await timers();
+    }
+  });
+
+  test.each([{ tasks: [60, 60] }, { tasks: [50, 55, 6] }, { tasks: [200, 200, 200, 200] }])(
+    'in tasks that run one after the other stays hidden: $tasks',
+    async ({ tasks }) => {
+      const { expectHidden, rewrite } = waitingPage();
+      // Queued together, so that no timer of the binding's comes in between.
+      const queuedNow = tasks.map(
+        (times) =>
+          new Promise<void>((resolve) => {
+            setTimeout(() => void rewrite(times).then(resolve));
+          }),
+      );
+      await Promise.all(queuedNow);
+      expectHidden();
+    },
+  );
+
+  test('at once, as a custom element can, is hidden again at once', () => {
+    let answers = 0;
+    class Undoes extends HTMLElement {
+      static observedAttributes = ['style', 'inert'];
+      budget = { style: 0, inert: 0 };
+      attributeChangedCallback(name: 'style' | 'inert'): void {
+        if (this.budget[name] === 0) return;
+        this.budget[name] -= 1;
+        answers += 1;
+        if (name === 'inert') this.removeAttribute('inert');
+        else this.style.removeProperty('display');
+      }
+    }
+    customElements.define('undoes-hiding', Undoes);
+    const page = document.createElement('undoes-hiding') as Undoes;
+    const waiting = waitingPages();
+    for (const times of [1, 3, 200]) {
+      answers = 0;
+      document.body.append(page);
+      page.budget = { style: times, inert: times };
+      waiting.hide([page]);
+      expect(answers).toBe(2 * times);
+      expect(page.style.display).toBe('none');
+      expect(page.hasAttribute('inert')).toBe(true);
+      waiting.release();
+      expect(page.style.display).toBe('');
+      page.remove();
+    }
+    // And one that never stops is not fought for ever.
+    document.body.append(page);
+    page.budget = { style: Infinity, inert: Infinity };
+    waiting.hide([page]);
+    expect(page.style.visibility).toBe('hidden');
+    page.budget = { style: 0, inert: 0 };
+    waiting.release();
+    expect(page.hasAttribute('style')).toBe(false);
+    page.remove();
+  });
+});
+
+describe('a waiting page that a render takes out', () => {
+  const keyed = (count: number, key: (n: number) => string) =>
+    Array.from({ length: count }, (_, n) => <Page key={key(n)} n={n} />);
+  test.each([
+    { how: 'with the end of the book', next: keyed(2, String) },
+    { how: 'for others under new keys', next: keyed(8, (n) => `new ${n}`) },
+    { how: 'for one under a new key', next: keyed(8, (n) => (n === 2 ? 'new' : String(n))) },
+    {
+      how: 'for a host element',
+      next: Array.from({ length: 8 }, (_, n) => <div key={n}>{n}</div>),
+    },
+  ])('$how is only its owner’s', async ({ next }) => {
+    const ref = newRef();
+    const book = (pages: ReactNode) => (
+      <HTMLFlipBook {...base} ref={ref}>
+        {pages}
+      </HTMLFlipBook>
+    );
+    const view = render(book(keyed(8, String)));
+    frames();
+    act(() => void ref.current!.flipNext());
+    frames(5);
+    act(() => void ref.current!.flipNext());
+    const page = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
+      (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
+    )!;
+    expect(page.style.display).toBe('none');
+    view.rerender(book(next));
+    expect(page.isConnected).toBe(false);
+    expect(page.style.display).toBe('');
+    expect(page.hasAttribute('inert')).toBe(false);
+    page.style.display = 'grid';
+    await Promise.resolve();
+    expect(page.style.display).toBe('grid');
+  });
 });
 
 test('no timer outlasts the pages it was for', async () => {
@@ -1598,7 +1728,7 @@ test('no timer outlasts the pages it was for', async () => {
   try {
     const pages = [document.createElement('div'), document.createElement('div')];
     document.body.append(...pages);
-    const waiting = waitingPages(() => {});
+    const waiting = waitingPages();
     waiting.hide(pages);
     pages[0]!.style.display = 'flex';
     await Promise.resolve();
@@ -1633,7 +1763,7 @@ describe('a page with members of its own', () => {
 
   test.each([{ strict: false }, { strict: true }])(
     'survives a reload, turns and unmounting (StrictMode: $strict)',
-    ({ strict }) => {
+    async ({ strict }) => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
       const ref = newRef();
       const view = render(
@@ -1657,6 +1787,7 @@ describe('a page with members of its own', () => {
       act(() => view.getByText('0').focus());
       act(() => void ref.current!.flipNext());
       frames();
+      await endOfTask();
       expect(document.activeElement).toBe(view.container.firstElementChild);
       act(() => void ref.current!.flipNext());
       frames();

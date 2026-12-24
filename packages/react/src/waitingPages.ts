@@ -22,18 +22,19 @@ interface Declaration {
 interface Hidden {
   /** The `display` its owner gave it. */
   display: Declaration;
-  /** How often its owner has undone the hiding in this task. */
+  /** How often its owner has undone the hiding since the browser last ran a timer. */
   undone: number;
   /** The owner's `visibility` and `position`, once those are what hides it. */
   outOfSight: [visibility: Declaration, position: Declaration] | null;
 }
 
 /**
- * How often a page is hidden again within one task. Another observer that shows
- * whatever gets hidden would take turns with this one for ever, before the
- * browser gets to paint or to anything else.
+ * How often a page is hidden again before the browser gets to run a timer. Code
+ * that shows whatever gets hidden would take turns with this for ever, and the
+ * browser would get to nothing else. That takes it some milliseconds, and
+ * nothing else comes near: what runs per frame or per event lets timers run.
  */
-const PATIENCE = 100;
+const PATIENCE = 1000;
 
 const read = (page: HTMLElement, name: string): Declaration => ({
   value: page.style.getPropertyValue(name),
@@ -48,37 +49,46 @@ const read = (page: HTMLElement, name: string): Declaration => ({
  * owner wrote is kept for {@link WaitingPages.release}. An observer runs before
  * the browser paints.
  *
- * @param beforeHiding Called for a page about to be hidden, to rescue the focus.
+ * A page that has the focus is the caller's to look after first.
  */
-export function waitingPages(beforeHiding: (page: HTMLElement) => void): WaitingPages {
+export function waitingPages(): WaitingPages {
   const hidden = new Map<HTMLElement, Hidden>();
 
-  const cover = (page: HTMLElement, state: Hidden): void => {
+  /** Whether it had to write, which can run the page's own code. */
+  const cover = (page: HTMLElement, state: Hidden): boolean => {
     const display = read(page, 'display');
     const shown = display.value !== 'none' || display.priority !== 'important';
     if (shown) state.display = display;
-    if (state.outOfSight !== null) return;
+    if (state.outOfSight !== null) return false;
     if (state.undone > PATIENCE) {
       // Written once, whatever becomes of it: what does not answer cannot loop.
       state.outOfSight = [read(page, 'visibility'), read(page, 'position')];
       page.style.setProperty('visibility', 'hidden', 'important');
       page.style.setProperty('position', 'absolute', 'important');
-      return;
+      return false;
     }
     const reachable = !page.hasAttribute('inert');
     if (shown) page.style.setProperty('display', 'none', 'important');
     if (reachable) page.setAttribute('inert', '');
-    if (shown || reachable) state.undone += 1;
+    if (!shown && !reachable) return false;
+    state.undone += 1;
+    return true;
   };
 
   const coverAll = (): void => {
-    for (const [page, state] of hidden) cover(page, state);
-    // Our own writes.
+    // Until a look at all of them finds nothing to do: a custom element hears of
+    // each write at once, and may undo it, on this page or on another.
+    let wrote: boolean;
+    do {
+      wrote = false;
+      for (const [page, state] of hidden) wrote = cover(page, state) || wrote;
+    } while (wrote);
+    // So these are our own writes, and what they have already answered.
     observer?.takeRecords();
   };
 
-  // Counted per task: a page that answers each write keeps the task from ending,
-  // so this never runs, while one that writes its style every frame may go on.
+  // A page that answers each write keeps the task from ending, so this never
+  // runs, while one that writes its style every frame may go on.
   let calm: ReturnType<typeof setTimeout> | undefined;
   const calmDown = (): void => {
     calm = undefined;
@@ -129,7 +139,6 @@ export function waitingPages(beforeHiding: (page: HTMLElement) => void): Waiting
     hide: (pages) => {
       for (const page of pages) {
         if (hidden.has(page)) continue;
-        beforeHiding(page);
         hidden.set(page, {
           display: { value: '', priority: '' },
           undone: 0,

@@ -280,7 +280,7 @@ test('an observer that shows hidden pages does not hang the tab', async ({ lab }
   expect(await lab.held()).toBe('-123----');
   expect(
     await lab.page.evaluate(() => (window as unknown as { undone: number }).undone),
-  ).toBeLessThan(2000);
+  ).toBeLessThan(3000); // Two pages wait, and the book gives up on each after 1,000.
 });
 
 test('turning on steadily never leaves the reader on a blank page', async ({ lab }) => {

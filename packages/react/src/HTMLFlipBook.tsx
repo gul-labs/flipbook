@@ -30,6 +30,7 @@ import {
 } from '@gullabs/flipbook-core';
 import { createPortal } from 'react-dom';
 import { isDevelopment } from './development';
+import { focusOwner } from './focusOwner';
 import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
 import { holds, isAttached, parentOf } from './pageNode';
@@ -83,10 +84,6 @@ const turnsAnimate = (engine: PageFlip): boolean => {
   const query = window.matchMedia('(prefers-reduced-motion: reduce)') as MediaQueryList | undefined;
   return query?.matches !== true;
 };
-
-/** What has the focus, in the document or shadow root the book is in. */
-const focusedAround = (root: HTMLElement | null): Element | null =>
-  (root?.getRootNode() as Partial<DocumentOrShadowRoot> | undefined)?.activeElement ?? null;
 
 /**
  * How long a press may keep the lazy window waiting. The release of a press can
@@ -671,19 +668,105 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         if (parentOf(leaf) !== home) home?.appendChild(leaf);
       }
     }, []);
-    /** Hide every page React has mounted, but for those the engine holds. */
-    const hideAllBut = useCallback((nodes: readonly HTMLElement[]): void => {
-      const held = new Set(nodes);
-      waiting.current ??= waitingPages((page) => {
-        if (holds(page, focusedAround(rootRef.current))) {
-          rootRef.current?.focus({ preventScroll: true });
+    /**
+     * THE FOCUS ON A TURN, in one rule and one place.
+     *
+     * A page that turns away can hold the focus. A browser takes it off a hidden
+     * page at the end of the frame that hides it, and the reader is back at the
+     * top of the document. So the book takes the focus itself, once, at the end
+     * of the task that hid the page:
+     *
+     * - not before: moving the focus runs the consumer's `blur` listeners, which
+     *   may turn the book, and until the consumer has heard all of the turn it may
+     *   turn it back. `inert` on the page would do the same, so that waits too;
+     * - only if the page is still away, or the control is gone;
+     * - only if nobody else has the focus, in any tree around the book.
+     *
+     * Whoever finds the focus on a page that leaves calls `lookAfterFocus`. Only
+     * `settleFocus` moves it.
+     */
+    const rescue = useRef<{
+      /** What had the focus: the element in the book's own tree. */
+      control: Element;
+      /** The same, or the element inside its shadow root. */
+      inner: Element;
+      /** The pages that are not `inert` yet for its sake. */
+      kept: Set<HTMLElement>;
+    } | null>(null);
+    const settleFocus = useCallback((): void => {
+      const settling = rescue.current;
+      const root = rootRef.current;
+      if (settling === null || root === null) {
+        rescue.current = null;
+        return;
+      }
+      const isAway = (element: Element): boolean => {
+        if (!isAttached(element)) return true;
+        const engine = engineRef.current;
+        // It took its pages out of the document.
+        if (engine === null || engine.isDestroyed()) return false;
+        const index = pagesIn(engine).findIndex((page) => page !== null && holds(page, element));
+        if (index !== -1) return !engine.getVisiblePages().includes(index);
+        // Not the engine's: about to wait out of sight, or not the book's to hide.
+        return [...settling.kept].some((page) => holds(page, element));
+      };
+      if (isAway(focusOwner(root) ?? settling.control)) {
+        root.focus({ preventScroll: true });
+        // A `blur` listener that turned the book back wants the reader there. A
+        // browser focuses nothing on a page before the engine has drawn it: that
+        // is in the next frame, whose callbacks the engine is the first of.
+        if (!isAway(settling.control)) {
+          requestAnimationFrame(() => {
+            if (rootRef.current !== root || focusOwner(root) !== root) return;
+            if (isAway(settling.control)) return;
+            (settling.inner as HTMLElement).focus({ preventScroll: true });
+          });
         }
-      });
-      const mounted = [...slotsRef.current, ...placeholderSlots.current].filter(
-        (page): page is HTMLElement => page != null,
-      );
-      waiting.current.hide(mounted.filter((page) => !held.has(page)));
+      }
+      // A listener focused a page and turned it away: that has its own end.
+      if (rescue.current !== settling) return;
+      rescue.current = null;
+      const engine = engineRef.current;
+      if (engine === null || engine.isDestroyed()) return;
+      const pages = pagesIn(engine);
+      const visible = engine.getVisiblePages();
+      for (const page of settling.kept) {
+        const index = pages.indexOf(page);
+        if (index === -1) waiting.current?.hide([page]);
+        else if (!visible.includes(index)) page.setAttribute('inert', '');
+      }
     }, []);
+    const lookAfterFocus = useCallback((): void => {
+      const root = rootRef.current;
+      const host = pageHostRef.current;
+      const control = root && focusOwner(root);
+      if (!host || !control || !host.contains(control)) return;
+      const before = rescue.current;
+      if (before?.control === control) return;
+      let inner = control;
+      while (inner.shadowRoot?.activeElement) inner = inner.shadowRoot.activeElement;
+      rescue.current = { control, inner, kept: before?.kept ?? new Set() };
+      queueMicrotask(settleFocus);
+    }, [settleFocus]);
+    /** Whether the page has to stay reachable until the focus is settled. */
+    const keepForFocus = useCallback((page: HTMLElement): boolean => {
+      if (rescue.current === null || !holds(page, rescue.current.control)) return false;
+      rescue.current.kept.add(page);
+      return true;
+    }, []);
+    /** Hide every page React has mounted, but for those the engine holds. */
+    const hideAllBut = useCallback(
+      (nodes: readonly HTMLElement[]): void => {
+        const held = new Set(nodes);
+        waiting.current ??= waitingPages();
+        const mounted = [...slotsRef.current, ...placeholderSlots.current].filter(
+          (page): page is HTMLElement => page != null,
+        );
+        lookAfterFocus();
+        waiting.current.hide(mounted.filter((page) => !held.has(page) && !keepForFocus(page)));
+      },
+      [lookAfterFocus, keepForFocus],
+    );
     const pageRefs = useRef<
       Array<{ existing: PageRef; ref: (el: HTMLElement | null) => void } | undefined>
     >([]);
@@ -773,11 +856,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       }
       if (rootRef.current !== null) {
         restoreOwnStyle(rootRef.current, builtStyle.current, styleHold.current, HOST_STYLES);
-      }
-      const host = pageHostRef.current;
-      const active = focusedAround(rootRef.current);
-      if (host !== null && active !== null && host.contains(active)) {
-        rootRef.current?.focus({ preventScroll: true });
       }
       pageHostRef.current = null;
       setPageHost(null);
@@ -1373,40 +1451,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * turn end" and cost the first integration a day (Puddlebend Issue 2).
      */
     const lastFlipAt = useRef(0);
-    /**
-     * Move the focus from a page that has turned away to the book. The inert
-     * effect does this too, but a browser does not wait for it: it takes the
-     * focus off a hidden page at the end of the frame that hides it, and the
-     * reader is back at the top of the document.
-     *
-     * Called in a microtask, so before that, but once the engine is done and the
-     * consumer has heard all of the turn: a listener of `blur` may turn the book
-     * itself, and that turn is the newer one. One that turned back, to keep the
-     * reader on the page, keeps the focus there too.
-     *
-     * @param before What had the focus as the turn landed. A consumer that
-     *   renders at once may have unmounted it since.
-     */
-    const rescueFocus = useCallback((engine: PageFlip, before: Element | null): void => {
-      const root = rootRef.current;
-      if (root === null || engine.isDestroyed()) return;
-      const active = focusedAround(root);
-      if (before !== null && !isAttached(before)) {
-        if (active === null || active === root.ownerDocument.body) {
-          root.focus({ preventScroll: true });
-        }
-        return;
-      }
-      if (!root.contains(active)) return;
-      const visible = engine.getVisiblePages();
-      if (
-        pagesIn(engine).some(
-          (page, i) => page !== null && !visible.includes(i) && holds(page, active),
-        )
-      ) {
-        root.focus({ preventScroll: true });
-      }
-    }, []);
     const engineBuilds = useRef(0);
     const lastInitialPage = useRef<number | undefined>(undefined);
     const bindHandlers = useCallback(
@@ -1429,11 +1473,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           engineEvents.current += 1;
           lastFlipAt.current = Date.now();
           turnLanded.current = true;
-          const active = focusedAround(rootRef.current);
-          const before = rootRef.current?.contains(active) === true ? active : null;
-          queueMicrotask(() => {
-            rescueFocus(flip, before);
-          });
+          lookAfterFocus();
           setEnginePage(e.data.page);
           // Two turns in one render can end on the index they began at, and the
           // effect that holds the book to `page` would not run: it has to.
@@ -1509,7 +1549,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           notify('onTurnProgress', e.data);
         });
       },
-      [notify, reportRejection, followBlock, rescueFocus],
+      [notify, reportRejection, followBlock, lookAfterFocus],
     );
 
     useEffect(() => {
@@ -1780,6 +1820,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // every page and the engine has to let go of them.
       const nodes = readNodes();
       loadedGeneration.current = pages.gen;
+      // The render before this may have taken out some that were waiting.
+      waiting.current?.forgetDetached();
 
       // Handlers MUST be attached before updateFromHtml so `onUpdate` fires
       // (upstream removed listeners, emitted `update`, then re-attached).
@@ -1793,7 +1835,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (sameNodes(previous, nodes)) {
         swapWaiting.current = false;
         loadedLazy.current = pages.lazy;
-        waiting.current?.forgetDetached();
         // The window went back to where it was before the swap could be made.
         if (pages.inTransition) setReleases((n) => n + 1);
         return;
@@ -1974,7 +2015,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const visible = new Set(visiblePages);
 
       /*
-       * Rescue focus BEFORE inerting, not after.
+       * Rescue focus BEFORE inerting, not after: `settleFocus` does both.
        *
        * A turn can happen while focus sits on a control inside the leaf that is
        * turning away — a click on the consumer's "next" button, a programmatic
@@ -1994,17 +2035,21 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        * off: without it `focus()` on a plain <div> is a no-op and focus would
        * still land on <body>.
        */
-      const active = focusedAround(rootRef.current);
-      const losesFocus =
-        active !== null && nodes.some((node, index) => !visible.has(index) && holds(node, active));
-
-      if (losesFocus) rootRef.current?.focus({ preventScroll: true });
-
+      lookAfterFocus();
       nodes.forEach((node, index) => {
         if (visible.has(index)) node.removeAttribute('inert');
-        else if (!node.hasAttribute('inert')) node.setAttribute('inert', '');
+        else if (!node.hasAttribute('inert') && !keepForFocus(node)) node.setAttribute('inert', '');
       });
-    }, [pages, visiblePages, pageCount, pageHost, loads, leaveNoneInert]);
+    }, [
+      pages,
+      visiblePages,
+      pageCount,
+      pageHost,
+      loads,
+      leaveNoneInert,
+      lookAfterFocus,
+      keepForFocus,
+    ]);
 
     useEffect(() => {
       const engine = engineRef.current;

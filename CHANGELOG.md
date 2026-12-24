@@ -32,13 +32,13 @@ All notable changes to this monorepo will be documented in this file.
 - **Books rendered into an iframe or a shadow root.** Focus stays in the book when the focused page turns away, and in an iframe the arrow keys work from the book's own controls.
 - **`style` changed together with `hardCovers`** on an `autoSize={false}` book kept the old size. The new style now wins, also when the book is unmounted, destroyed or hidden with `<Activity>`, or when `autoSize` is turned off in the same render.
 - **`lazyRadius` with component pages.** A second quick turn, a drag or a press was lost when the window moved, because the pages were reloaded. The reload now waits until the book is at rest, unless the reader would be left on a blank page: then it comes at once and ends the turn just begun. Of nine quick turns 6, 7 and 8 are made with a radius of 1, 2 and 3; 3.2.3 made 5. Until the reload the new page stays hidden and `inert`, also when it changes its own `className` or `style`. With `lazyRadius={1}` a second turn made before the first ends uncovers a blank page as it plays; use a radius of 2 or more, or wrap the component in a host element.
-- **Keyboard focus on a page turn** (React). A turn no longer drops focus to the top of the document when the focused control was on the page that turned away; focus moves to the boo It moves after your `onPageChange` and `onBlur` handlers have run, and not at all when they turn the book back. Also in 3.2.3.
+- **Keyboard focus on a page turn** (React). A turn no longer drops focus to the top of the document when the focused control was on the page that turned away: focus moves to the book. It moves once your `onPageChange` handler has finished, and not at all if that handler turned the book back or something else has the focus by then, also outside the book's shadow root or same-origin iframe. If a `blur` listener on the control turns the book back at once, the control gets the focus back. In 3.2.3 focus was lost in a browser, though not in jsdom.
 - **A controlled book whose `page` does not change** no longer rests on another page when a turn interrupts its way back. Also in 3.2.3.
 - **Lazy books** re-render only the pages that enter or leave the window on a turn. In development, a lazy book reports component pages that share a key itself, in place of React's warning.
 
 ### Size
 
-- The HTML engine is **73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.81 kB raw, 1.69 kB brotli and 1.98 kB gzip; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
+- The HTML engine is **73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.81 kB raw, 1.69 kB brotli and 1.98 kB gzip; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **74.1 / 19.05 / 21.45 kB**, approved by the owner.
 
 ## 3.2.3
 
