@@ -645,12 +645,18 @@ describe.each(jumps)('found in review, by %s', (name, jump) => {
     ));
     const input = mount.querySelector('input')!;
     const page = input.closest('.stf__item')!;
-    const made = vi.spyOn(page, 'setAttribute');
+    // Not a spy on the page: the binding calls the prototype's methods.
+    let changes = 0;
+    const count = new MutationObserver((records) => (changes += records.length));
+    count.observe(page, { attributeFilter: ['inert'] });
     input.focus();
     jump(book());
     await settled();
     expect(log).toEqual([1, 'blur', 0]);
-    expect(made.mock.calls.filter(([attribute]) => attribute === 'inert')).toEqual([]);
+    expect(changes).toBe(0);
+    page.toggleAttribute('inert');
+    await settled();
+    expect(changes).toBe(1);
   });
 
   test('a shadow host keeps the focus where nobody hears of it', async () => {
@@ -1074,6 +1080,15 @@ test.each([
 test.each([
   ['ref.destroy()', (book: FlipBookHandle) => book.destroy()],
   ['pageFlip().destroy()', (book: FlipBookHandle) => book.pageFlip()!.destroy()],
+  [
+    'pageFlip().destroy() of an emptied book',
+    async (book: FlipBookHandle) => {
+      const engine = book.pageFlip()!;
+      engine.clear();
+      await settled();
+      engine.destroy();
+    },
+  ],
 ] as const)('%s during a suspended turn leaves nothing listening', async (_name, destroy) => {
   const shadow = document.body
     .appendChild(document.createElement('div'))
@@ -1108,7 +1123,7 @@ test.each([
   await settled();
   expect([...listening].sort()).toEqual(['document focusin', 'shadow focusin', 'shadow focusout']);
   const taken = vi.spyOn(root, 'focus');
-  destroy(book);
+  await destroy(book);
   await Promise.resolve();
   expect([...listening]).toEqual([]);
   resolve();
@@ -1125,4 +1140,103 @@ test('a book that is destroyed as it turns takes no focus, also where React rend
   flushSync(() => void book.turnToPage(1));
   await settled();
   expect(taken).not.toHaveBeenCalled();
+});
+
+test.each(
+  [false, true].flatMap((strict) =>
+    [false, true].flatMap((focused) =>
+      [false, true].map((controlled) => ({ strict, focused, controlled })),
+    ),
+  ),
+)(
+  'an update while a turn is suspended leaves the pages as they show (StrictMode: $strict, focused: $focused, controlled: $controlled)',
+  async ({ strict, focused, controlled }) => {
+    const mount = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(mount);
+    roots.push(root);
+    const ref = createRef<FlipBookHandle>();
+    let resolve = () => {};
+    const loading = new Promise<void>((done) => (resolve = done));
+    let update = () => {};
+    const blurred: number[] = [];
+    const App = () => {
+      const [at, setAt] = useState(0);
+      const [ticks, setTicks] = useState(0);
+      update = () => setTicks((n) => n + 1);
+      if (at === 1) use(loading);
+      return (
+        <HTMLFlipBook
+          width={300}
+          height={300}
+          flippingTime={0}
+          ref={ref}
+          {...(controlled ? { page: at } : {})}
+          onPageChange={({ page }) => setAt(page)}
+        >
+          <div>
+            <input onBlur={() => blurred.push(at)} />
+          </div>
+          <div>{ticks}</div>
+          <div>2</div>
+        </HTMLFlipBook>
+      );
+    };
+    root.render(
+      strict ? (
+        <StrictMode>
+          <App />
+        </StrictMode>
+      ) : (
+        <App />
+      ),
+    );
+    await settled();
+    const input = mount.querySelector('input')!;
+    if (focused) input.focus();
+    const inert = () =>
+      [...mount.querySelectorAll('.stf__item')].map((page) => page.hasAttribute('inert'));
+    expect(inert()).toEqual([false, true, true]);
+    startTransition(() => void ref.current!.turnToPage(1));
+    await settled();
+    flushSync(update);
+    await settled();
+    // A controlled book is held to its `page` until the turn is rendered.
+    const at = ref.current!.pageFlip()!.getCurrentPageIndex();
+    expect(at).toBe(controlled ? 0 : 1);
+    // The page with the focus is left alone until the turn is rendered.
+    expect(inert()).toEqual([at !== 0 && !focused, at !== 1, true]);
+    expect(blurred).toEqual([]);
+    resolve();
+    await settled();
+    const now = ref.current!.pageFlip()!.getCurrentPageIndex();
+    expect(inert()).toEqual([0, 1, 2].map((n) => n !== now));
+    if (focused && now === 1) expect(document.activeElement).toBe(mount.firstElementChild);
+  },
+);
+
+test('a control of the page turned to that had the focus, and goes with the turn, leaves it to the book', async () => {
+  const { mount, book, root } = await openBook(
+    (n, at) => (n === 1 && at === 1 ? null : <input data-n={n} />),
+    { onTurn: () => mount.querySelector<HTMLElement>('[data-n="1"]')!.focus() },
+  );
+  mount.querySelector('input')!.focus();
+  book.turnToPage(1);
+  await settled();
+  expect(document.activeElement).toBe(root);
+});
+
+test('a control that is gone before the focus goes elsewhere, and to nothing, wants it no more', async () => {
+  const outside = button();
+  const { mount, book } = await openBook((n) => <p data-n={n} />, {
+    onTurn: () => {
+      input.remove();
+      outside.focus();
+      outside.blur();
+    },
+  });
+  const input = mount.querySelector('p')!.appendChild(document.createElement('input'));
+  input.focus();
+  book.turnToPage(1);
+  await settled();
+  expect(document.activeElement).toBe(document.body);
 });

@@ -107,10 +107,14 @@ export interface LeafClassGuard {
  * than an effect, because a page component may re-render without this binding
  * rendering at all. It runs in a microtask, so before the browser paints.
  *
- * `pageFlip().destroy()` tells the binding nothing, but takes the engine's
- * classes off every leaf, so this hears of it: `onDestroyed`.
+ * `pageFlip().destroy()` tells the binding nothing, but takes the engine's block
+ * out of the root, so this hears of it: `onDestroyed`.
  */
-export function guardLeafClasses(engine: PageFlip, onDestroyed: () => void): LeafClassGuard {
+export function guardLeafClasses(
+  engine: PageFlip,
+  root: Element,
+  onDestroyed: () => void,
+): LeafClassGuard {
   // Absent in some test and embedded DOMs: the book works, unguarded.
   if (typeof MutationObserver === 'undefined') {
     return { watch: () => undefined, flush: () => undefined, stop: () => undefined };
@@ -166,6 +170,9 @@ export function guardLeafClasses(engine: PageFlip, onDestroyed: () => void): Lea
 
   const observer = new MutationObserver(repair);
   const flush = (): void => repair(observer.takeRecords());
+  // Only to hear of the end: `repair` finds no page in the root itself.
+  const watchRoot = (): void => observer.observe(root, { childList: true });
+  watchRoot();
 
   const settle = (): void => {
     flush();
@@ -190,6 +197,7 @@ export function guardLeafClasses(engine: PageFlip, onDestroyed: () => void): Lea
     watch: (leaves) => {
       flush();
       observer.disconnect();
+      watchRoot();
       for (const leaf of leaves) {
         observer.observe(leaf, { attributeFilter: ['class'], attributeOldValue: true });
       }

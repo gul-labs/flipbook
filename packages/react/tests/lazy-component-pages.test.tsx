@@ -1119,7 +1119,7 @@ test('a page that takes the focus as it is mounted gives it to the book, not to 
   expect(page.hasAttribute('inert')).toBe(true);
 });
 
-test('a page that loses the focus as it is hidden, just mounted, gives it to the book', () => {
+describe('a page that loses the focus as it is hidden, just mounted, gives it to the book', () => {
   // As a browser does it: what becomes `inert` has no focus.
   class LosesFocus extends HTMLElement {
     static observedAttributes = ['inert'];
@@ -1128,14 +1128,114 @@ test('a page that loses the focus as it is hidden, just mounted, gives it to the
     }
   }
   customElements.define('loses-focus', LosesFocus);
-  const ref = newRef();
-  const Focusing = forwardRef<HTMLElement, { n: number }>(function Focusing({ n }, hostRef) {
-    return createElement('loses-focus', { ref: hostRef }, <input autoFocus={n === 2} />);
+
+  test.each(
+    [1, 2, 3].flatMap((lazyRadius) =>
+      ['nothing', 'page 0', 'page 0, then something outside'].map((first) => ({
+        lazyRadius,
+        first,
+      })),
+    ),
+  )('after $first had it (radius $lazyRadius)', ({ lazyRadius, first }) => {
+    const ref = newRef();
+    const outside = document.body.appendChild(document.createElement('button'));
+    const Focusing = forwardRef<HTMLElement, { n: number }>(function Focusing({ n }, hostRef) {
+      const input = <input autoFocus={n === lazyRadius + 1} />;
+      return createElement('loses-focus', { ref: hostRef }, input);
+    });
+    const view = render(
+      <HTMLFlipBook
+        {...base}
+        lazyRadius={lazyRadius}
+        ref={ref}
+        onPageChange={() => {
+          if (first.endsWith('outside')) outside.focus();
+        }}
+      >
+        {Array.from({ length: 8 }, (_, i) => (
+          <Focusing key={i} n={i} />
+        ))}
+      </HTMLFlipBook>,
+    );
+    frames();
+    const inputs = () => view.container.querySelectorAll('input');
+    if (first !== 'nothing') act(() => inputs()[0]!.focus());
+    act(() => void ref.current!.flipNext());
+    frames(5);
+    act(() => void ref.current!.flipNext());
+    const page = inputs()[lazyRadius + 1]!.parentElement!;
+    expect(page.classList.contains('stf__item')).toBe(false);
+    expect(document.activeElement).toBe(view.container.firstElementChild);
+    outside.remove();
   });
-  const view = render(
+});
+
+test('a page that a rotation takes away gives the focus to the book', () => {
+  blockWidth = LANDSCAPE;
+  class LosesFocusToo extends HTMLElement {
+    static observedAttributes = ['inert'];
+    attributeChangedCallback(_name: string, _old: string | null, value: string | null): void {
+      if (value !== null) this.querySelector('input')?.blur();
+    }
+  }
+  customElements.define('loses-focus-too', LosesFocusToo);
+  const ref = newRef();
+  const App = () => {
+    const [orientation, setOrientation] = useState('');
+    return (
+      <HTMLFlipBook
+        width={200}
+        height={300}
+        flippingTime={0}
+        ref={ref}
+        onChangeOrientation={(now) => setOrientation(now.orientation)}
+      >
+        {[0, 1, 2, 3].map((n) =>
+          createElement('loses-focus-too', { key: n }, orientation, <input key="input" />),
+        )}
+      </HTMLFlipBook>
+    );
+  };
+  const view = render(<App />);
+  frames();
+  expect(engineOf(ref).getVisiblePages()).toEqual([0, 1]);
+  act(() => view.container.querySelectorAll('input')[1]!.focus());
+  blockWidth = PORTRAIT;
+  act(() => void window.dispatchEvent(new Event('resize')));
+  frames();
+  expect(engineOf(ref).getVisiblePages()).toEqual([0]);
+  expect(document.activeElement).toBe(view.container.firstElementChild);
+});
+
+test('a waiting page that another one shows as both arrive is shown', () => {
+  blockWidth = LANDSCAPE;
+  class ShowsNext extends HTMLElement {
+    static observedAttributes = ['inert'];
+    attributeChangedCallback(_name: string, _old: string | null, value: string | null): void {
+      if (value !== null || this.dataset['n'] !== '4') return;
+      document
+        .querySelector<HTMLElement>('[data-n="5"]')
+        ?.style.setProperty('display', 'flex', 'important');
+    }
+  }
+  customElements.define('shows-next', ShowsNext);
+  const Leaf = forwardRef<HTMLElement, { n: number }>(function Leaf({ n }, hostRef) {
+    const own = useRef<HTMLElement | null>(null);
+    useLayoutEffect(() => {
+      if (n === 5) own.current!.style.setProperty('display', 'none', 'important');
+    }, [n]);
+    const both = (el: HTMLElement | null) => {
+      own.current = el;
+      if (typeof hostRef === 'function') hostRef(el);
+      else if (hostRef) hostRef.current = el;
+    };
+    return createElement('shows-next', { ref: both, 'data-n': n }, n);
+  });
+  const ref = newRef();
+  render(
     <HTMLFlipBook {...base} ref={ref}>
-      {Array.from({ length: 6 }, (_, i) => (
-        <Focusing key={i} n={i} />
+      {Array.from({ length: 10 }, (_, i) => (
+        <Leaf key={i} n={i} />
       ))}
     </HTMLFlipBook>,
   );
@@ -1143,9 +1243,13 @@ test('a page that loses the focus as it is hidden, just mounted, gives it to the
   act(() => void ref.current!.flipNext());
   frames(5);
   act(() => void ref.current!.flipNext());
-  const page = view.container.querySelectorAll('input')[2]!.parentElement!;
+  const page = document.querySelector<HTMLElement>('[data-n="5"]')!;
   expect(page.classList.contains('stf__item')).toBe(false);
-  expect(document.activeElement).toBe(view.container.firstElementChild);
+  frames();
+  expect(engineOf(ref).getVisiblePages()).toEqual([4, 5]);
+  expect(page.classList.contains('--shown')).toBe(true);
+  expect(page.style.getPropertyValue('display')).toBe('flex');
+  expect(page.style.getPropertyPriority('display')).toBe('important');
 });
 
 test('a page the engine has let go of does not show before it is unmounted', () => {
@@ -1689,6 +1793,26 @@ describe('a waiting page that writes its own attributes', () => {
     expect(page.style.getPropertyPriority('display')).toBe(priority);
     expect(page.getAttribute('style') ?? '').toBe(before ?? '');
     page.remove();
+  });
+
+  test('keeps the `display` it is given as a page released before it shows', () => {
+    const next = document.body.appendChild(document.createElement('div'));
+    next.style.display = 'grid';
+    class ShowsOther extends HTMLElement {
+      static observedAttributes = ['inert'];
+      attributeChangedCallback(_name: string, _old: string | null, value: string | null): void {
+        if (value === null) next.style.setProperty('display', 'flex', 'important');
+      }
+    }
+    customElements.define('shows-other', ShowsOther);
+    const page = document.body.appendChild(document.createElement('shows-other'));
+    const waiting = waitingPages();
+    waiting.hide([page, next]);
+    waiting.release();
+    expect(next.style.getPropertyValue('display')).toBe('flex');
+    expect(next.style.getPropertyPriority('display')).toBe('important');
+    page.remove();
+    next.remove();
   });
 
   test('is hidden and shown whatever attribute methods it has of its own', () => {

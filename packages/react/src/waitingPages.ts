@@ -126,7 +126,11 @@ export function waitingPages(): WaitingPages {
       const own = hidden.get(page);
       if (own === undefined) continue;
       hidden.delete(page);
-      page.style.setProperty('display', own.display.value, own.display.priority);
+      // A page released before it may just have given it another.
+      const { value, priority } = read(page, 'display');
+      if (value === 'none' && priority === 'important') {
+        page.style.setProperty('display', own.display.value, own.display.priority);
+      }
       backInSight(page, own);
       if (attributeOf(page, 'style') === '') dropAttribute(page, 'style');
       dropAttribute(page, 'inert');
