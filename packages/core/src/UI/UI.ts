@@ -18,8 +18,8 @@ import { ENGINE_LEAF_CLASSES } from '../Page/Page';
 type SwipeData = {
   point: Point;
   time: number;
-  /** The page the book was on when the pointer last moved. */
-  page: number;
+  /** `Flip.begun` at the press, or at the pointer's own fold since. */
+  begun: number | undefined;
 };
 
 /** What a leaf looked like before this UI adopted it. See `adopted`. */
@@ -1098,7 +1098,7 @@ export class UI {
     this.touchPoint = {
       point: pos,
       time: Date.now(),
-      page: this.app.getCurrentPageIndex(),
+      begun: this.app[GET_FLIP]()?.begun,
     };
 
     this.app.startUserTouch(pos);
@@ -1134,7 +1134,6 @@ export class UI {
     if (press && !this.pointerCaptured && Math.hypot(pos.x - press.x, pos.y - press.y) > 5) {
       this.capturePointer(e.pointerId);
     }
-    if (this.touchPoint) this.touchPoint.page = this.app.getCurrentPageIndex();
 
     if (this.app.getSettings().allowTouchScroll && isTouch) {
       if (this.touchPoint !== null) {
@@ -1161,6 +1160,12 @@ export class UI {
       ) {
         e.preventDefault();
       }
+    }
+
+    // Folding is this gesture's own doing. A listener that answered the fold
+    // with a turn has taken the book out of `user_fold` again.
+    if (this.touchPoint && this.app.getState() === FlippingState.USER_FOLD) {
+      this.touchPoint.begun = this.app[GET_FLIP]()?.begun;
     }
   };
 
@@ -1199,13 +1204,10 @@ export class UI {
 
           // A timer can turn or jump while the finger is down. That turn is not
           // the pointer's to add to: a swipe released over it, or just after
-          // it, committed one page more. A drag grabs the leaf of a turn that
-          // was running before it, so one running NOW started since. The
+          // it, committed one page more. A turn already running at the press is
+          // no such thing, landed or not: that is a reader swiping quickly. The
           // release is spent either way: it is no click.
-          if (
-            this.app.getState() !== FlippingState.FLIPPING &&
-            this.app.getCurrentPageIndex() === this.touchPoint.page
-          ) {
+          if (this.app[GET_FLIP]()?.begun === this.touchPoint.begun) {
             if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
             else this.app.flipNext(corner);
           }

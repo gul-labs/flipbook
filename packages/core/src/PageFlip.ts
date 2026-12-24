@@ -1520,6 +1520,11 @@ export class PageFlip extends EventObject {
    * @param {number} newPage - New page Number
    */
   public [EMIT_PAGE_INDEX](newPage: number): void {
+    // A turn that lands commits with its calculation still live. Without one
+    // the page changed by a jump, which nothing else counts.
+    const flip = this.flipController;
+    if (flip?.getCalculation() === null) flip.begun += 1;
+
     this.dispatch('flip', this.snapshot(newPage));
   }
 

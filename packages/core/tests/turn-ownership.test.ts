@@ -297,6 +297,167 @@ describe('releasing a swipe turns the page the pointer was on, and no other', ()
   });
 });
 
+for (const readingDirection of ['ltr', 'rtl'] as const) {
+  describe(`a second swipe, pressed while the first is still turning (${readingDirection})`, () => {
+    /** Swipe to the next page, then press again and move 3 px, all by touch. */
+    const pressAgain = (options: Parameters<typeof makeHtmlBook>[0] = {}) => {
+      const { book } = makeBook({
+        pageCount: 10,
+        flippingTime: 600,
+        readingDirection,
+        ...options,
+      });
+      const el = book.getBlockElement();
+      const rect = book.getBoundsRect();
+      const flips = recordFlips(book);
+      const touch = (type: string, moved: number): void => {
+        const x = readingDirection === 'rtl' ? 20 + moved : rect.width - 20 - moved;
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            cancelable: true,
+            pointerId: 1,
+            pointerType: 'touch',
+            clientX: rect.left + x,
+            clientY: rect.top + 40,
+          }),
+        );
+      };
+
+      touch('pointerdown', 0);
+      touch('pointermove', 60);
+      touch('pointerup', 100);
+      if (options.flippingTime !== 0) {
+        tick(16);
+        tick(100);
+        expect({ state: book.getState(), flips: [...flips] }).toEqual({
+          state: 'flipping',
+          flips: [],
+        });
+      }
+      touch('pointerdown', 0);
+      touch('pointermove', 3);
+      return { book, flips, touch, release: () => touch('pointerup', 100) };
+    };
+
+    const result = ({ book, flips }: ReturnType<typeof pressAgain>) => {
+      settle();
+      return { state: book.getState(), flips };
+    };
+
+    test('released while the first still turns: both count', () => {
+      const again = pressAgain();
+      again.release();
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+    });
+
+    test('the first lands between the last move and the release: both count', () => {
+      const again = pressAgain();
+      settle();
+      expect(again.flips).toEqual([1]);
+      again.release();
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+    });
+
+    test('the first lands before the last move: both count', () => {
+      const again = pressAgain();
+      settle();
+      again.touch('pointermove', 4);
+      again.release();
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+    });
+
+    test('the first was a programmed turn of several pages', () => {
+      const again = pressAgain();
+      again.release();
+      settle();
+      again.book.flipToPage(6);
+      tick(16);
+      again.touch('pointerdown', 0);
+      settle();
+      again.release();
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 2, 6, 7] });
+    });
+
+    for (const [when, wait] of [
+      ['still running', () => tick(100)],
+      ['landed', settle],
+    ] as const) {
+      test(`a programmed flipNext() replaced the first, ${when} at the release`, () => {
+        const again = pressAgain();
+        expect(again.book.flipNext()).toBe(true);
+        tick(16);
+        wait();
+        again.release();
+        expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+      });
+
+      test(`the same, and a small move before the release, ${when}`, () => {
+        const again = pressAgain();
+        again.book.flipNext();
+        tick(16);
+        wait();
+        again.touch('pointermove', 4);
+        again.release();
+        expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+      });
+    }
+
+    for (const [name, jump, flips] of [
+      ['turnToPage(5)', (book: PageFlip) => book.turnToPage(5), [1, 5]],
+      ['turnToNextPage()', (book: PageFlip) => book.turnToNextPage(), [1, 2]],
+      ['turnToPrevPage()', (book: PageFlip) => book.turnToPrevPage(), [1, 0]],
+    ] as const) {
+      test(`${name} during the press is where the book stays`, () => {
+        const again = pressAgain();
+        jump(again.book);
+        again.release();
+        expect(result(again)).toEqual({ state: 'read', flips });
+      });
+    }
+
+    test('a jump refused at the boundary cancels nothing', () => {
+      const again = pressAgain({ pageCount: 2 });
+      expect(again.book.turnToNextPage()).toBe(false);
+      again.touch('pointerup', -100); // back
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 0] });
+    });
+
+    describe('flippingTime: 0', () => {
+      test('two swipes, two pages', () => {
+        const again = pressAgain({ flippingTime: 0 });
+        again.release();
+        expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+      });
+
+      for (const [name, turn, flips] of [
+        ['flipNext()', (book: PageFlip) => book.flipNext(), [1, 2]],
+        ['turnToPage(5)', (book: PageFlip) => book.turnToPage(5), [1, 5]],
+      ] as const) {
+        test(`${name} during the press is where the book stays`, () => {
+          const again = pressAgain({ flippingTime: 0 });
+          turn(again.book);
+          again.release();
+          expect(result(again)).toEqual({ state: 'read', flips });
+        });
+      }
+    });
+
+    test('a turn started from the `user_fold` of the drag itself is not added to', () => {
+      const again = pressAgain({ flippingTime: 0 });
+      let turned = false;
+      again.book.on('changeState', (e) => {
+        if (e.data.state !== 'user_fold' || turned) return;
+        turned = true;
+        again.book.flipNext();
+      });
+      again.touch('pointermove', 60);
+      again.release();
+      expect(result(again)).toEqual({ state: 'read', flips: [1, 2] });
+    });
+  });
+}
+
 describe('a hover leaving the corner does not finish a turn chained from `read`', () => {
   for (const how of ['pointermove', 'pointerleave']) {
     test(how, () => {

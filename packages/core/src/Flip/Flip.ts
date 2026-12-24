@@ -40,6 +40,16 @@ export class Flip {
   private turnGeneration = 0;
 
   /**
+   * How many turns, folds and jumps have begun. `UI` compares it across a
+   * gesture: one that began after the press is not the pointer's.
+   *
+   * Not `turnGeneration`, which a jump over a book at rest does not bump. If it
+   * did, `finishOutgoingTurn` would refuse a turn whose outgoing one had a
+   * `read` listener that jumps.
+   */
+  public begun = 0;
+
+  /**
    * Why the last turn was refused, for {@link PageFlip.requestTurn} to report.
    *
    * `boundary` — there is no spread that way — was the only refusal a relative
@@ -419,6 +429,7 @@ export class Flip {
       rect.height,
     );
     this.turnGeneration += 1;
+    this.begun += 1;
 
     return true;
   }
