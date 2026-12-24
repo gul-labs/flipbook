@@ -174,9 +174,8 @@ jobs:
       # 0.14.0 shipped unattested that way).
       #
       # Requires a trusted publisher on npmjs.com for EACH package against this
-      # repository and `release.yml`. Whether that is set up for
-      # @gullabs/flipbook-core and @gullabs/react-flipbook is not confirmed (see
-      # RELEASING.md); until it is, the publish step fails.
+      # repository and `release.yml`. Both have one (evidence in RELEASING.md);
+      # a package without it fails to publish.
       - name: Create Release PR or Publish to npm
         id: changesets
         uses: changesets/action@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0

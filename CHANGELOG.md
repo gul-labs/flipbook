@@ -4,6 +4,8 @@ All notable changes to this monorepo will be documented in this file.
 
 ## Unreleased
 
+## 3.2.2
+
 ### Fixed — portrait fold copy and live-face order
 
 - **Media in the portrait clone.** A soft portrait turn replaces each cloned
@@ -132,6 +134,8 @@ All four existed since 3.0.
   failures look inconclusive or successful. It now closes on failure and sets
   a nonzero exit status.
 
+## 3.2.0
+
 ### Fixed — mobile branch adversarial audit
 
 - **Rotation during a turn:** wrapper geometry and the spread cursor now agree
@@ -201,6 +205,8 @@ destroyed engine. `cancelTurn` after unmount / destroy-without-unmount stays
 - **Size.** F03+F05 plus reentrancy guards spent ~0.68 kB raw (63.38 → 64.07 kB).
   Ceilings raised 63.5→64.1 / 15.6→15.8 / 17.6→17.8 kB (correctness + public API,
   AGENTS.md §2).
+
+## 3.1.0
 
 ### Docs / package metadata (OSS polish)
 

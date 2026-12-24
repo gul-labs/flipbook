@@ -6,9 +6,9 @@ This monorepo uses [Changesets](https://github.com/changesets/changesets) for ve
 
 This repository is public, and every release is meant to carry an [npm provenance](https://docs.npmjs.com/generating-provenance-statements) attestation. Under pnpm 12 that attestation comes **only** from [npm trusted publishing](https://docs.npmjs.com/trusted-publishers), and trusted publishing is **required** for it.
 
-**Required setup on npmjs.com, per package — not confirmed to exist yet.** For each of `@gullabs/flipbook-core` and `@gullabs/react-flipbook`: package → Settings → Trusted Publisher → GitHub Actions, organization `gul-labs`, repository `flipbook`, workflow file `release.yml`, with `npm publish` enabled under the trusted publisher's allowed actions. Only the package owner can do this. **Until it is done for a package, the Release job cannot publish it at all**: there is no npm token in the workflow any more, so a failed trusted-publisher exchange leaves pnpm with no valid credential and the upload is rejected (rehearsed below). That is deliberate — no trusted publisher means no publish, never an unattested one. npm documents that a newly created trusted-publisher configuration must complete its first successful publish within 2 days or it expires (delete and recreate it then), so set it up when a release is ready to go out.
+**Required setup on npmjs.com, per package.** Both packages have it: npm records 3.2.2 of each as published by GitHub Actions through a trusted publisher (`_npmUser.trustedPublisher` in the registry's version document, read 2026-12-23). To set it up again, or for a new package, for each of `@gullabs/flipbook-core` and `@gullabs/react-flipbook`: package → Settings → Trusted Publisher → GitHub Actions, organization `gul-labs`, repository `flipbook`, workflow file `release.yml`, with `npm publish` enabled under the trusted publisher's allowed actions. Only the package owner can do this. **Without it, the Release job cannot publish the package at all**: there is no npm token in the workflow any more, so a failed trusted-publisher exchange leaves pnpm with no valid credential and the upload is rejected (rehearsed below). That is deliberate — no trusted publisher means no publish, never an unattested one. npm documents that a newly created trusted-publisher configuration must complete its first successful publish within 2 days or it expires (delete and recreate it then), so set it up when a release is ready to go out.
 
-Why there is no token: when a trusted publisher is configured, pnpm uses the OIDC exchange even with a token present (any-llm 0.17.0, and the rehearsal below), so a token's only effect would be to make an **unattested** publish possible whenever the exchange fails. The `NPM_TOKEN` repository secret is no longer read by any workflow; once both trusted publishers exist the owner can delete it (and should revoke the npm token behind it).
+Why there is no token: when a trusted publisher is configured, pnpm uses the OIDC exchange even with a token present (any-llm 0.17.0, and the rehearsal below), so a token's only effect would be to make an **unattested** publish possible whenever the exchange fails. The `NPM_TOKEN` repository secret is no longer read by any workflow; both trusted publishers exist, so the owner can delete it (and should revoke the npm token behind it).
 
 Why there is no `NPM_CONFIG_PROVENANCE` either: pnpm 9/10 published by shelling out to the npm CLI, which honoured that variable. pnpm 11+ publishes natively and reads `provenance` only from the `--provenance` CLI flag — not from the environment and not from `.npmrc` — and `changeset publish` calls `pnpm publish` with a fixed argument list, so the flag cannot be passed. `gul-labs/any-llm` hit exactly this: its first pnpm 11 release (0.14.0) shipped without an attestation, and it moved to trusted publishing.
 
@@ -188,9 +188,8 @@ name that has never been published. So for a new `@gullabs/*` package:
 That first hand-published version has no provenance, and the Release job's
 provenance check reports it MISSING on every run until a CI-published version
 supersedes it. Make the bootstrap version a placeholder that is superseded
-promptly, or accept the red until then. Both existing packages also need their
-trusted publisher, with `npm publish` enabled in its allowed actions, before
-this workflow can publish them at all.
+promptly, or accept the red until then. Both existing packages already have
+their trusted publisher (see Provenance).
 
 ## Manual release (emergency)
 
