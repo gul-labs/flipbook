@@ -72,11 +72,12 @@ test.describe('a click on a control does what the control does, and no more', ()
 
 test.describe('a scrollbar scrolls the page it is on, it does not turn it', () => {
   // macOS overlays scrollbars. A styled `::-webkit-scrollbar` is a classic one
-  // in both engines: it takes 16 px.
+  // in both engines: it takes 16 px. `height` is for the horizontal one, which
+  // is otherwise as high as the platform likes, or not there at all.
   const scroller = (style = ''): string => `
     <style>
       .scroller { box-sizing: border-box; height: 400px; overflow: auto; ${style} }
-      .scroller::-webkit-scrollbar { width: 16px; background: #ccc; }
+      .scroller::-webkit-scrollbar { width: 16px; height: 16px; background: #ccc; }
       .scroller::-webkit-scrollbar-thumb { background: #333; }
     </style>
     <div class="scroller"><div style="height:2000px">text</div></div>`;
@@ -111,6 +112,11 @@ test.describe('a scrollbar scrolls the page it is on, it does not turn it', () =
 
   test('the horizontal one, along the bottom', async ({ page }) => {
     await openWith(page, scroller().replace('height:2000px', 'height:100px;width:2000px'));
+    const bar = await page
+      .locator('.scroller')
+      .evaluate((el) => (el as HTMLElement).offsetHeight - el.clientHeight);
+    expect(bar).toBe(16);
+
     await page.mouse.click(...at(280, 392));
     expect(await settledPage(page)).toBe(1);
   });
