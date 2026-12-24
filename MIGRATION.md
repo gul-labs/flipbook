@@ -355,9 +355,10 @@ Handler renames (all receive payloads directly, no `.data`):
   mid-turn abandons the turn. A book mounts already open at `page`, without an
   `onPageChange`; seed counters from `onLoaded`. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
-- **Children are pages.** `null`, `undefined` and booleans are skipped, so
-  `{cond && <Page />}` adds no blank page, and removing every child empties the
-  book (`onPagesChanged` with `pageCount: 0`).
+- **Children are pages, by position.** `null`, `undefined` and booleans in the
+  list hold their place as a blank page, so a page's index does not depend on
+  its neighbours; filter them out if you do not want the blank. Removing every
+  child empties the book (`onPagesChanged` with `pageCount: 0`).
 - **`usePageFlip()`** is the uncontrolled hook: spread `bookProps` onto the
   component (never pass `page={book.page}` alongside it). It returns `page`,
   `pageCount`, `orientation`, `visiblePages`, `canGoNext`, `canGoPrev`,
@@ -383,7 +384,9 @@ Handler renames (all receive payloads directly, no `.data`):
 - The binding remounts the engine when `hardCovers`, `initialPage` or
   `injectStyles` change; everything else updates live. Such a change opens at
   `initialPage` (or the controlled `page`). Hiding and showing the book with
-  React's `<Activity>` rebuilds the engine too, but keeps the reader's page.
+  React's `<Activity>` rebuilds the engine too, but keeps the reader's page. A
+  book with no pages gets a new engine when its controlled `page` changes, so
+  that it opens there.
 - `react` is a **peer dependency** (`>=18`), and the shipped types survive
   pnpm's isolated `node_modules`.
 

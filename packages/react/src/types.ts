@@ -121,8 +121,9 @@ export type HTMLFlipBookProps = {
   className?: string;
   style?: CSSProperties;
   /**
-   * One page per child. `null` and `false` are no page, so `{cond && <Page />}`
-   * works; a component child must forward its ref to a host element.
+   * One page per child. `null` and `false` among them hold their place as a
+   * blank page, so the pages after them keep their index. A component child must
+   * forward its ref to a host element.
    */
   children?: ReactNode;
   /**
