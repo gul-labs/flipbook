@@ -132,6 +132,30 @@ const ContextPage = forwardRef<HTMLDivElement, { index: number }>(function Conte
 const activePages = (count: number): ReactElement[] =>
   Array.from({ length: count }, (_, i) => <ContextPage key={i} index={i} />);
 
+test('a repaired page returned to its owner is left alone on later turns', async () => {
+  const ref = newRef();
+  const view = render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {selfPages(4)}
+    </HTMLFlipBook>,
+  );
+  await frames();
+  const first = leafOf(ref, 0);
+  act(() => rename(0, 'renamed'));
+  await settle();
+  expect(first.classList.contains('--shown')).toBe(true);
+  view.rerender(
+    <HTMLFlipBook {...base} ref={ref}>
+      {selfPages(4).slice(1)}
+    </HTMLFlipBook>,
+  );
+  expect(first.isConnected).toBe(false);
+  first.className = 'other --shown';
+  act(() => void ref.current!.turnToPage(1));
+  await frames();
+  expect(first.className).toBe('other --shown');
+});
+
 test("the binding's list of engine classes is the engine's", () => {
   expect([...LEAF_CLASSES]).toEqual([...ENGINE_LEAF_CLASSES]);
 });
@@ -741,6 +765,7 @@ describe('which leaves are guarded', () => {
 test.each<[string, (book: FlipBookHandle, show: (count: number | null) => void) => void]>([
   ['its child is removed', (_book, show) => show(3)],
   ['the handle destroys the book', (book) => book.destroy()],
+  ['the engine is destroyed directly', (book) => book.pageFlip()!.destroy()],
   ['the book unmounts', (_book, show) => show(null)],
 ])('nothing observes a leaf once %s', async (_name, release) => {
   let calls = 0;

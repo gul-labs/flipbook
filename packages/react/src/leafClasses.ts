@@ -192,6 +192,14 @@ export function guardLeafClasses(
   engine.on('changeState', settle);
   engine.on('flip', settle);
   engine.on('changeOrientation', settle);
+  // A repaired page can leave without a turn. Forget it before its next
+  // owner uses the element, including when the engine is refreshed directly.
+  engine.on('pagesChanged', () => {
+    if (shownHere.size === 0) return;
+    const kept = new Set<Element | null>();
+    for (let i = 0; i < engine.getPageCount(); i += 1) kept.add(engine.getPageElement(i));
+    for (const leaf of shownHere) if (!kept.has(leaf)) shownHere.delete(leaf);
+  });
 
   return {
     watch: (leaves) => {
@@ -203,6 +211,9 @@ export function guardLeafClasses(
       }
     },
     flush,
-    stop: () => observer.disconnect(),
+    stop: () => {
+      observer.disconnect();
+      shownHere.clear();
+    },
   };
 }

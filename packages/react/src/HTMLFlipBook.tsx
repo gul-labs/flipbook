@@ -9,6 +9,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useInsertionEffect,
   useMemo,
   useRef,
   useState,
@@ -33,7 +34,7 @@ import { isDevelopment } from './development';
 import { focusIn, treesAround } from './focus';
 import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
-import { dropAttribute, holds, isAttached, makeInert, parentOf } from './pageNode';
+import { attributeOf, dropAttribute, holds, isAttached, makeInert, parentOf } from './pageNode';
 import { waitingPages, type WaitingPages } from './waitingPages';
 import type {
   FlipBookHandle,
@@ -548,10 +549,14 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const leafClasses = useRef<LeafClassGuard | null>(null);
     /** The newest `style`, and the one the engine found on the root when it was built. */
     const styleHold = useRef(style);
-    styleHold.current = style;
     const builtStyle = useRef(style);
     const onPagesChangedHold = useRef(onPagesChanged);
-    onPagesChangedHold.current = onPagesChanged;
+    // Publish only committed props, before layout effects can call destroy()
+    // and before the previous engine's passive cleanup restores its styles.
+    useInsertionEffect(() => {
+      styleHold.current = style;
+      onPagesChangedHold.current = onPagesChanged;
+    }, [style, onPagesChanged]);
     /**
      * One slot per child, by INDEX. `null` after commit means that child never
      * called its ref — see the children effect.
@@ -1485,6 +1490,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       (flip: PageFlip) => {
         if (handlersBoundRef.current) return;
         handlersBoundRef.current = true;
+        // The engine can reorder our pages directly. Remember only our own
+        // elements so a consumer's temporary collection is never retained.
+        let order: ReadonlyArray<HTMLElement | null> = [];
 
         // Read when it is sent: an earlier listener may have moved the book.
         const announce = (name: 'onReady' | 'onLoaded' | 'onPagesChanged'): void => {
@@ -1564,8 +1572,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         });
         flip.on('pagesChanged', (e: WidgetEvent<FlipbookEventMap['pagesChanged']>) => {
           const arriving = arrivingNodes.current;
-          if (arriving !== null && sameNodes(arriving, pagesIn(flip))) {
+          const current = pagesIn(flip);
+          if (arriving !== null && sameNodes(arriving, current)) {
             loadedNodes.current = arriving;
+            order = arriving;
+          } else {
+            // Refreshing the same spread must not toggle inert. A custom
+            // element can trigger that very refresh when inert changes.
+            const next = current.map((node) => (node && leafHomes.current.has(node) ? node : null));
+            if (flip.getVisiblePages().some((i) => next[i] !== order[i])) setLoads((n) => n + 1);
+            order = next;
           }
           setPageCount(e.data.pageCount);
           // Re-derive the index too. A rebuild that shrinks the book below the
@@ -1579,8 +1595,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           // collection refused it. `getCurrentPageIndex()` is the one value that
           // is true on both paths.
           setEnginePage(flip.getCurrentPageIndex());
-          // Not one of ours: other pages can be in view now, at the same index.
-          if (arriving === null) setLoads((n) => n + 1);
           announce('onPagesChanged');
         });
         flip.on('turnRejected', (e: WidgetEvent<FlipbookEventMap['turnRejected']>) => {
@@ -1628,7 +1642,14 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       builtStyle.current = style;
       retiredRef.current = false;
       engineRef.current = engine;
-      const guard = guardLeafClasses(engine, root, dropRescue);
+      const guard = guardLeafClasses(engine, root, () => {
+        // Raw destroy may never be followed by another React render.
+        guard.stop();
+        dropRescue();
+        stopPresses.current?.();
+        waiting.current?.release();
+        restoreOwnStyle(root, builtStyle.current, styleHold.current, HOST_STYLES);
+      });
       leafClasses.current = guard;
       handlersBoundRef.current = false;
       firstControlledApply.current = true;
@@ -1693,7 +1714,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       };
       // Recreate only when constructor-level layout identity changes.
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [remountKey, bindHandlers, release]);
+    }, [remountKey, bindHandlers, release, dropRescue]);
 
     // Every commit, and before the effects below. New settings abandon a turn
     // and a new `page` starts one, both in this task: the observer would come
@@ -1786,10 +1807,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         for (const timer of held.values()) clearTimeout(timer);
         held.clear();
       };
-      // `ref.destroy()` and unmounting stop this at once. `pageFlip().destroy()`
-      // tells nobody, so whatever runs next here finds out and stops the rest.
-      // Until then these listeners stay, and the timer of a press held at that
-      // moment, which does nothing else when it fires. No new timer is made.
+      // Raw destruction is observed at the next microtask. A pointer or
+      // timer can get here first, or the DOM may lack MutationObserver.
       const stoppedWithBook = (): boolean => {
         if (engineRef.current?.isDestroyed() === false) return false;
         stop();
@@ -2026,19 +2045,17 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      */
     useEffect(() => {
       turnedOnBlur.current = false;
-      // Else another render follows, with what the consumer makes of the turn: first
-      // the props, and in the one after that the pages. It may be long in coming,
-      // if it suspends, so only the focus waits for it.
-      const isLast = renderedTurns === turns.current && pages.gen === slotGeneration.current;
+      // Wait for the page refs of the new children. Making the outgoing page
+      // inert now would reopen it in the next cleanup, firing its callbacks.
+      if (pages.gen !== slotGeneration.current) return;
+      // A suspended turn can leave other renders to update the spread first.
+      const isLast = renderedTurns === turns.current;
       if (isLast) {
         settleFocus();
         turnedOnBlur.current = renderedTurns !== turns.current;
       }
-      // Rendered from inside `onPageChange`, which may yet turn the book back and
-      // focus something there. No page is `inert` until it is done and the render
-      // of that turn comes. Nor is a page opened before that render, as it is
-      // shown: a page that hears of it could turn the book ahead of the consumer,
-      // and what the consumer focuses there can go with the render.
+      // A render forced inside onPageChange can still be followed by a
+      // veto and a focus change in that same handler.
       if (!isLast && deciding.current > 0) return;
       // Before the collection loads there is no spread yet, and inerting every
       // leaf for that one commit would blank the tab order of a mounting book.
@@ -2085,19 +2102,23 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        */
       nodes.forEach((node) => {
         if (visible.has(node) || (kept && holds(node, kept))) dropAttribute(node, 'inert');
-        else makeInert(node);
+        else if (attributeOf(node, 'inert') === null) makeInert(node);
       });
       // A custom element hears of that at once, and may have turned the book.
       if (!engine.isDestroyed()) {
         for (const page of shown()) if (page && nodes.includes(page)) dropAttribute(page, 'inert');
       }
-
-      // Before the effects of the render that follows: a control on the page turned
-      // to may take the focus as it is mounted. And the nodes are the consumer's.
-      return () => {
-        for (const node of nodes) dropAttribute(node, 'inert');
-      };
     }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus]);
+
+    // Release before the effects of new pages or a new spread, as in 3.2.3.
+    // Focus also settles after turns that end where they started. Reopening
+    // hidden pages on those turns can make a custom element turn again.
+    useEffect(() => {
+      const nodes = loadedNodes.current;
+      return () => {
+        if (nodes) for (const node of nodes) dropAttribute(node, 'inert');
+      };
+    }, [pages, visiblePages, pageCount, pageHost, loads]);
 
     useEffect(() => {
       const engine = engineRef.current;

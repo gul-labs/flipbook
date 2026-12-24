@@ -710,6 +710,15 @@ describe('a press held as the book is destroyed', () => {
     expect(commits()).toBe(before);
   });
 
+  test('a raw destroy clears the press on observer delivery without another event', async () => {
+    const { ref, left, commits } = pressedBook();
+    const before = commits();
+    engineOf(ref).destroy();
+    await Promise.resolve();
+    expect(left()).toEqual(nothing);
+    expect(commits()).toBe(before);
+  });
+
   test('`pageFlip().destroy()` leaves a timer that does nothing but remove them', () => {
     const { ref, left, commits } = pressedBook();
     engineOf(ref).destroy();
@@ -1081,6 +1090,18 @@ describe.each([{ strict: false }, { strict: true }])(
       act(() => ref.current!.destroy());
       const style = (own as { style?: CSSProperties } | null)?.style;
       expect(page.style.display).toBe(own === null ? 'flex' : (style?.display ?? ''));
+    });
+
+    test('a raw destroy releases a waiting page without another render', async () => {
+      const { ref, page } = midTurn();
+      expect(unseen(page)).toEqual({ display: 'none', inert: true });
+      engineOf(ref).destroy();
+      await Promise.resolve();
+      expect(page.style.display).toBe('flex');
+      expect(page.hasAttribute('inert')).toBe(false);
+      page.style.display = 'grid';
+      await Promise.resolve();
+      expect(page.style.display).toBe('grid');
     });
 
     test('hands its styles back when the book is destroyed under it', () => {

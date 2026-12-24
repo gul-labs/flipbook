@@ -121,6 +121,14 @@ describe.each([{ strict: false }, { strict: true }])('StrictMode: $strict', ({ s
     expect(own()).toEqual({ width: '550px', display: 'grid' });
   });
 
+  test('a raw destroy leaves the newest style after observer delivery', async () => {
+    const { ref, update, own } = mount(before);
+    update(after);
+    ref.current!.pageFlip()!.destroy();
+    await Promise.resolve();
+    expect(own()).toEqual({ width: '550px', display: 'grid' });
+  });
+
   test('`destroy()` on the handle leaves the newest style', () => {
     const { ref, update, own } = mount(before);
     update(after);

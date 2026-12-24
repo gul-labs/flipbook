@@ -302,6 +302,10 @@ test.each([false, true])(
     }
     expect(engine.getVisiblePages()).toEqual([0]);
     expect(inertIn(ref.current!)).toEqual(['1', '0 inert', '2 inert']);
+    // Returning to React's order is also a change from the engine's last load.
+    engine.updateFromHtml([1, 0, 2].map((n) => engine.getPageElement(n)!));
+    await settled();
+    expect(inertIn(ref.current!)).toEqual(['0', '1 inert', '2 inert']);
   },
 );
 
@@ -365,6 +369,147 @@ class Redirects extends HTMLElement {
   }
 }
 customElements.define('redirects-once-reachable', Redirects);
+
+test('two turns back to the same spread do not activate a third page', async () => {
+  const ref = createRef<FlipBookHandle>();
+  const events: number[] = [];
+  mounted = createRoot(document.body.appendChild(document.createElement('div')));
+  mounted.render(
+    <HTMLFlipBook width={300} height={300} ref={ref} onPageChange={({ page }) => events.push(page)}>
+      <div>0</div>
+      <div>1</div>
+      {createElement('redirects-once-reachable', { key: 2 }, 2)}
+    </HTMLFlipBook>,
+  );
+  await settled();
+  const roundTrip = () => {
+    ref.current!.turnToPage(1);
+    ref.current!.turnToPage(0);
+  };
+  onReachable = () => {
+    if (events.length < 12) roundTrip();
+  };
+  try {
+    roundTrip();
+    await settled();
+    expect(events).toEqual([1, 0]);
+    expect(inertIn(ref.current!)).toEqual(['0', '1 inert', '2 inert']);
+  } finally {
+    onReachable = () => {};
+  }
+});
+
+test('a turn that renders new children never reopens the departing page', async () => {
+  const ref = createRef<FlipBookHandle>();
+  const events: number[] = [];
+  function App() {
+    const [at, setAt] = useState(0);
+    return (
+      <HTMLFlipBook
+        width={300}
+        height={300}
+        ref={ref}
+        page={at}
+        onPageChange={({ page }) => {
+          events.push(page);
+          setAt(page);
+        }}
+      >
+        {createElement('redirects-once-reachable', { key: 0 }, 0)}
+        <div>1</div>
+        <div>2</div>
+      </HTMLFlipBook>
+    );
+  }
+  mounted = createRoot(document.body.appendChild(document.createElement('div')));
+  mounted.render(<App />);
+  await settled();
+  onReachable = () => {
+    if (events.length === 1) ref.current!.turnToPage(2);
+  };
+  try {
+    ref.current!.turnToPage(1);
+    await settled();
+    expect(events).toEqual([1]);
+    expect(inertIn(ref.current!)).toEqual(['0 inert', '1', '2 inert']);
+  } finally {
+    onReachable = () => {};
+  }
+});
+
+test('refreshing the same pages as a page becomes reachable does not repeat the refresh', async () => {
+  const ref = createRef<FlipBookHandle>();
+  const changes: number[] = [];
+  mounted = createRoot(document.body.appendChild(document.createElement('div')));
+  mounted.render(
+    <HTMLFlipBook
+      width={300}
+      height={300}
+      ref={ref}
+      onPagesChanged={({ page }) => changes.push(page)}
+    >
+      <div>0</div>
+      {createElement('redirects-once-reachable', { key: 1 }, 1)}
+      <div>2</div>
+    </HTMLFlipBook>,
+  );
+  await settled();
+  const engine = ref.current!.pageFlip()!;
+  const pages = [0, 1, 2].map((n) => engine.getPageElement(n)!);
+  changes.length = 0;
+  onReachable = () => {
+    if (changes.length < 10) engine.updateFromHtml(pages);
+  };
+  try {
+    ref.current!.turnToPage(2);
+    await settled();
+    expect(changes).toEqual([2]);
+    expect(inertIn(ref.current!)).toEqual(['0 inert', '1 inert', '2']);
+  } finally {
+    onReachable = () => {};
+  }
+});
+
+test('destroy during a suspended transition uses the last committed style and callback', async () => {
+  const ref = createRef<FlipBookHandle>();
+  const changes: number[] = [];
+  const never = new Promise<void>(() => {});
+  let attempted = false;
+  function Pending() {
+    attempted = true;
+    use(never);
+    return null;
+  }
+  const ui = (size: number) => (
+    <>
+      <HTMLFlipBook
+        width={300}
+        height={300}
+        ref={ref}
+        autoSize={false}
+        style={{ width: size }}
+        onPagesChanged={() => changes.push(size)}
+      >
+        <div>0</div>
+      </HTMLFlipBook>
+      {size === 600 && <Pending />}
+    </>
+  );
+  const mount = document.body.appendChild(document.createElement('div'));
+  mounted = createRoot(mount);
+  mounted.render(ui(400));
+  await settled();
+  mounted.render(ui(500));
+  await settled();
+  changes.length = 0;
+  startTransition(() => mounted!.render(ui(600)));
+  await settled();
+  expect(attempted).toBe(true);
+  const root = mount.firstElementChild as HTMLElement;
+  expect(root.style.width).toBe('500px');
+  ref.current!.destroy();
+  expect({ width: root.style.width, changes }).toEqual({ width: '500px', changes: [500] });
+});
 
 test.each(redirects)(
   'a page that turns on as it becomes reachable does so after the turn to it, by $name (controlled: $controlled, up to $cap times)',
