@@ -81,8 +81,8 @@ a design decision, or is riskier than the defect.
       not recognise controls (`instanceof` across documents).
 - [ ] **FB-D8 `lazyRadius` with component pages: a second quick turn is
       cancelled.** The placeholder is a `<div>`, so a component page remounts
-      when the window moves, which reloads the pages. Pages whose root is a host
-      `<div>` are not affected.
+      when the window moves, which reloads the pages. Children that are plain host
+      elements (`<div>`, `<section>`) are not affected.
 
 ---
 

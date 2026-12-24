@@ -54,10 +54,10 @@ export function Book() {
    your prop snaps it back (a locked book).
 4. **Do not drive `initialPage` from live URL state** — it is a remount key.
    Freeze the deep link at mount, or use controlled `page`.
-5. **Keep page-child identity stable across `onTurnProgress`.** Memoize the
-   page elements. A parent that rebuilds them on every progress tick tears the
-   book down mid-curl. Put the scrubber thumb in a sibling, not in the page
-   children.
+5. **Keep page DOM nodes stable across `onTurnProgress`.** Keep `key`s and
+   page component types the same between renders. A parent that remounts the
+   pages on a progress tick tears the book down mid-curl. Put the scrubber thumb
+   in a sibling, not in the page children.
 
 ## Common props and events
 

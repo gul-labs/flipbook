@@ -346,10 +346,10 @@ and a snap-back does not synthesise `0`. Settle the scrubber on `flip` /
 contract — see [docs/KNOWN-LIMITATIONS.md](./docs/KNOWN-LIMITATIONS.md).
 
 **Stable page children.** `onTurnProgress` re-renders the parent. If that
-render builds a new element for each page, the binding treats the nodes as
-changed and rebuilds the book mid-curl. Memoize the page elements and keep
-per-frame chrome in a sibling, so the children `HTMLFlipBook` receives keep
-the same identity across progress ticks.
+render gives the pages new DOM nodes (a changed `key`, or a page component
+defined inside the parent), the binding treats the pages as changed and
+rebuilds the book mid-curl. Keep keys and component types stable, and keep
+per-frame chrome in a sibling.
 
 ```ts
 // Core

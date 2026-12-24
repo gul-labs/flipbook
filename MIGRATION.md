@@ -219,9 +219,10 @@ with `isDestroyed()`.
 
 `turnToPage` / `turnToNextPage` / `turnToPrevPage` on a book mid-animation
 **finish the running turn first**, then jump — a deep-link during a curl can no
-longer land between states. A turn superseded this way emits one
-`turnRejected` with `reason: 'superseded'`. Re-entrant turns started from
-inside your own handlers during the jump are refused silently (`false`).
+longer land between states. The committed turn is not reported as rejected.
+Turns started from inside your own handlers during the jump are refused
+(`false` or no-op), and if any were, one `turnRejected` with
+`reason: 'superseded'` follows.
 
 ### `clear()` emits
 
@@ -351,10 +352,10 @@ Handler renames (all receive payloads directly, no `.data`):
   `onPageChange` for the turn it interrupts (only for the page the book lands
   on), so your state never steps back to a page you moved past; and a turn the
   engine abandons (a live resize, `cancelTurn()`) is re-issued because the
-  prop is the source of truth. Setting `page` back to the page on screen
-  mid-turn abandons the turn. A book mounts already open at `page`, without an
-  `onPageChange`; seed counters from `onLoaded`. A `page` the book does not
-  have is reported through `onTurnRejected` once, not on every render.
+  prop is the source of truth. Releases after 3.2.2 add: setting `page` back to
+  the page on screen mid-turn abandons the turn. A book mounts already open at
+  `page`, without an `onPageChange`; seed counters from `onLoaded`. A `page` the
+  book does not have is reported through `onTurnRejected` once, not on every render.
 - **Children are pages, by position.** `null`, `undefined` and booleans in the
   list hold their place as a blank page, so a page's index does not depend on
   its neighbours; filter them out if you do not want the blank. Removing every
