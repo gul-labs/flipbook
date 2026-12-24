@@ -929,6 +929,27 @@ describe('which children are pages', () => {
     });
   });
 
+  test('a second refill does not compare with where the first one started', () => {
+    const ref = newRef();
+    const moves: number[] = [];
+    const ui = (page: number, list: ReactElement[]) => (
+      <HTMLFlipBook {...base} ref={ref} page={page} onPageChange={(book) => moves.push(book.page)}>
+        {list}
+      </HTMLFlipBook>
+    );
+    const fresh = (set: string) =>
+      Array.from({ length: 6 }, (_, i) => <div key={`${set}${i}`}>{i}</div>);
+    const view = render(ui(3, fresh('a')));
+    view.rerender(ui(3, []));
+    view.rerender(ui(4, fresh('b')));
+    act(() => {
+      engineOf(ref).clear();
+    });
+    view.rerender(ui(3, fresh('c')));
+
+    expect({ page: indexOf(ref), moves }).toEqual({ page: 3, moves: [3, 4, 3] });
+  });
+
   test('a book that never had pages reports no collection change', () => {
     const onPagesChanged = vi.fn();
     const view = render(<HTMLFlipBook {...base} onPagesChanged={onPagesChanged} />);

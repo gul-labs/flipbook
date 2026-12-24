@@ -354,7 +354,7 @@ Handler renames (all receive payloads directly, no `.data`):
   engine abandons (a live resize, `cancelTurn()`) is re-issued because the
   prop is the source of truth. Releases after 3.2.2 add: setting `page` back to
   the page on screen mid-turn abandons the turn. `onReady` and `onLoaded` report
-  the book at `page`, not at the page the engine opened at. If the two differ,
+  the spread that shows `page`, not the page the engine opened at. If the two differ,
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
 - **Opening, emptying and refilling.** The first pages a book gets are announced
@@ -363,8 +363,8 @@ Handler renames (all receive payloads directly, no `.data`):
   change of the children calls only `onPagesChanged`, including emptying the
   book and refilling it, so keep a page counter up to date from there as well as from
   `onLoaded`. A refilled book opens at `page`, or at `initialPage` if it is
-  uncontrolled. `onPageChange` follows only if `page` was changed while the book
-  was empty. `onReady` and `onLoaded` come
+  uncontrolled. `onPageChange` follows only if a controlled book lands on
+  another page than the one it was emptied at. `onReady` and `onLoaded` come
   again only with a new engine: after a remount prop changes, or when
   `<Activity>` shows the book again.
 - **Children are pages, by position.** `null`, `undefined` and booleans in the

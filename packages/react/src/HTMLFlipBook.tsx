@@ -1416,6 +1416,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         held.current = null;
         applyingControlled.current = null;
         arrivingNodes.current = null;
+        // Good for one refill: `clear()` can empty the book again unseen.
+        if (nodes.length > 0) emptiedAt.current = null;
       }
       // Every listener has run by now, and one may have destroyed the book or
       // rebuilt it. Neither leaves anything here to read or to record.
