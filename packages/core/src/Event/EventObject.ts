@@ -173,6 +173,15 @@ function rethrowAsync(error: unknown): void {
 }
 
 /**
+ * E2's rule for errors collected while the rest of the work was finished: throw
+ * the FIRST, hand later ones to the host, and do nothing if there were none.
+ */
+export function throwFirst(errors: unknown[]): void {
+  for (let i = 1; i < errors.length; i += 1) rethrowAsync(errors[i]);
+  if (errors.length > 0) throw errors[0];
+}
+
+/**
  * A class implementing a basic event model
  */
 export abstract class EventObject {
@@ -480,7 +489,6 @@ export abstract class EventObject {
       return;
     }
 
-    for (let i = 1; i < errors.length; i += 1) rethrowAsync(errors[i]);
-    throw errors[0];
+    throwFirst(errors);
   }
 }

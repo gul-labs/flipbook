@@ -504,40 +504,56 @@ describe('an instant relative turn judges the boundary after settling', () => {
   });
 });
 
-describe('the last pagesChanged describes the book that exists', () => {
-  const recordCounts = (book: PageFlip) => {
-    const events: Array<{ page: number; pageCount: number; visiblePages: number[] }> = [];
-    book.on('pagesChanged', ({ data: { page, pageCount, visiblePages } }) => {
-      events.push({ page, pageCount, visiblePages });
-    });
+describe('a swap that a listener overtook announces nothing', () => {
+  /** Every load, swap and page event, in order. */
+  const recordEvents = (book: PageFlip): string[] => {
+    const events: string[] = [];
+    for (const name of ['ready', 'loaded', 'pagesChanged', 'flip'] as const) {
+      book.on(name, ({ data }) => {
+        events.push(`${name} ${data.page}/${data.pageCount} [${data.visiblePages.join()}]`);
+      });
+    }
     return events;
   };
 
-  const current = (book: PageFlip) => ({
-    page: book.getCurrentPageIndex(),
-    pageCount: book.getPageCount(),
-    visiblePages: book.getVisiblePages(),
-  });
-
-  for (const [name, swap] of [
+  const shrink = [
     ['updateFromHtml', (book: PageFlip) => book.updateFromHtml(makePages(3))],
     ['replacePages', (book: PageFlip) => replacePages(book, 3)],
-  ] as const) {
-    test(`a flip listener replaces the pages during ${name}`, () => {
+  ] as const;
+
+  for (const [name, swap] of shrink) {
+    const start = () => {
       const { book } = makeBook({ pageCount: 6 });
       book.turnToPage(5);
-      const events = recordCounts(book);
+      return { book, events: recordEvents(book) };
+    };
+    // `replacePages` is asked for page 0, `updateFromHtml` clamps 5 to 2.
+    const landed = name === 'replacePages' ? 0 : 2;
+
+    test(`${name} overtaken by updateFromHtml`, () => {
+      const { book, events } = start();
       book.once('flip', () => {
         book.updateFromHtml(makePages(8));
       });
       swap(book);
-      expect(book.getPageCount()).toBe(8);
-      expect(events[events.length - 1]).toEqual(current(book));
+      expect(events).toEqual([
+        `flip ${landed}/3 [${landed}]`,
+        `pagesChanged ${landed}/8 [${landed}]`,
+      ]);
     });
 
-    test(`a flip listener destroys the book during ${name}`, () => {
-      const { book } = makeBook({ pageCount: 6 });
-      book.turnToPage(5);
+    test(`${name} overtaken by loadFromHTML`, () => {
+      const { book, events } = start();
+      book.once('flip', () => {
+        book.loadFromHTML(makePages(8));
+      });
+      swap(book);
+      expect(book.getPageCount()).toBe(8);
+      expect(events.filter((event) => !event.startsWith('flip'))).toEqual(['loaded 0/8 [0]']);
+    });
+
+    test(`${name} overtaken by destroy()`, () => {
+      const { book, events } = start();
       book.once('flip', () => {
         book.destroy();
       });
@@ -546,18 +562,394 @@ describe('the last pagesChanged describes the book that exists', () => {
           swap(book);
         }),
       ).toBeUndefined();
+      expect(events).toEqual([`flip ${landed}/3 [${landed}]`]);
+    });
+
+    test(`control: ${name} that nobody overtook announces itself once`, () => {
+      const { book, events } = start();
+      swap(book);
+      expect(events).toEqual([
+        `flip ${landed}/3 [${landed}]`,
+        `pagesChanged ${landed}/3 [${landed}]`,
+      ]);
     });
   }
 
-  test('a read listener refills the book during clear()', () => {
+  test('clear() overtaken by updateFromHtml', () => {
     const { book } = midTurn();
-    const events = recordCounts(book);
+    const events = recordEvents(book);
     onFirstRead(book, () => {
       book.updateFromHtml(makePages(8));
       book.turnToPage(4);
     });
     book.clear();
-    expect(current(book)).toMatchObject({ page: 4, pageCount: 8 });
-    expect(events[events.length - 1]).toEqual(current(book));
+    expect(events).toEqual(['pagesChanged 0/8 [0]', 'flip 4/8 [4]']);
   });
+
+  test('a load overtaken from `flip` leaves no `loaded` for a later update', () => {
+    const { book } = makeBook({ pageCount: 6 });
+    book.turnToPage(5);
+    const events = recordEvents(book);
+    book.once('flip', () => {
+      book.loadFromHTML(makePages(8));
+    });
+    book.loadFromHTML(makePages(4));
+    expect(events.filter((event) => !event.startsWith('flip'))).toEqual(['loaded 0/8 [0]']);
+
+    events.length = 0;
+    book.updateFromHtml(makePages(7));
+    expect(events).toEqual(['pagesChanged 0/7 [0]']);
+  });
+
+  test('a load overtaken by updateFromHtml is announced by the update', () => {
+    const { book } = makeBook({ pageCount: 6 });
+    book.turnToPage(5);
+    const events = recordEvents(book);
+    book.once('flip', () => {
+      book.updateFromHtml(makePages(8));
+    });
+    book.loadFromHTML(makePages(4));
+    expect(events.filter((event) => !event.startsWith('flip'))).toEqual([
+      'loaded 0/8 [0]',
+      'pagesChanged 0/8 [0]',
+    ]);
+
+    events.length = 0;
+    book.updateFromHtml(makePages(7));
+    expect(events).toEqual(['pagesChanged 0/7 [0]']);
+  });
+});
+
+describe('a drag is refused inside a jump or a swap', () => {
+  /** A whole drag past the spine, through the public input surface. */
+  const drag = (book: PageFlip): void => {
+    const { left, top, width } = book.getBoundsRect();
+    book.startUserTouch({ x: left + width - 5, y: top + 100 });
+    book.userMove({ x: left + width - 60, y: top + 100 }, true);
+    book.userMove({ x: left + 5 - width / 2, y: top + 100 }, true);
+    book.userStop({ x: left + 5 - width / 2, y: top + 100 });
+  };
+
+  const rest = (book: PageFlip) => ({
+    state: book.getState(),
+    animating: book.isAnimating(),
+    page: book.getCurrentPageIndex(),
+  });
+
+  test('control: the same drag at rest turns the page', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    drag(book);
+    expect(book.isAnimating()).toBe(true);
+    tick(16);
+    settle();
+    expect(rest(book)).toEqual({ state: 'read', animating: false, page: 1 });
+  });
+
+  test('turnToPage(3) stays on 3, with one rejection', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const reasons = recordRejections(book);
+    book.once('flip', () => {
+      drag(book);
+    });
+    book.turnToPage(3);
+    expect(rest(book)).toEqual({ state: 'read', animating: false, page: 3 });
+    tick(16);
+    settle();
+    expect({ ...rest(book), reasons }).toEqual({
+      state: 'read',
+      animating: false,
+      page: 3,
+      reasons: ['superseded'],
+    });
+    drag(book);
+    expect(book.isAnimating()).toBe(true);
+  });
+
+  for (const [name, swap] of [
+    ['updateFromHtml', (book: PageFlip) => book.updateFromHtml(makePages(5))],
+    ['loadFromHTML', (book: PageFlip) => book.loadFromHTML(makePages(5))],
+    ['replacePages', (book: PageFlip) => replacePages(book, 5)],
+  ] as const) {
+    test(`a drag from \`read\` during ${name} does not turn the new pages`, () => {
+      const { book } = midTurn();
+      const reasons = recordRejections(book);
+      onFirstRead(book, () => {
+        drag(book);
+      });
+      swap(book);
+      tick(16);
+      settle();
+      expect({ ...rest(book), reasons }).toEqual({
+        state: 'read',
+        animating: false,
+        page: 0,
+        reasons: ['superseded'],
+      });
+    });
+  }
+
+  test('a drag released inside the jump leaves the book on the target', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const { left, top, width } = book.getBoundsRect();
+    const far = { x: left + 5 - width / 2, y: top + 100 };
+    book.startUserTouch({ x: left + width - 5, y: top + 100 });
+    book.userMove({ x: left + width - 60, y: top + 100 }, true);
+    book.userMove(far, true);
+    expect(book.getState()).toBe('user_fold');
+    book.once('flip', () => {
+      book.userStop(far);
+    });
+    book.turnToPage(3);
+    tick(16);
+    settle();
+    expect(rest(book)).toEqual({ state: 'read', animating: false, page: 3 });
+    drag(book);
+    expect(book.isAnimating()).toBe(true);
+  });
+
+  test('a hover inside the jump does not peel a corner', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const reasons = recordRejections(book);
+    const { left, top, width } = book.getBoundsRect();
+    book.once('flip', () => {
+      book.userMove({ x: left + width - 5, y: top + 5 }, false);
+    });
+    book.turnToPage(3);
+    // Nobody asked for a turn, so nothing was refused.
+    expect({ state: book.getState(), reasons }).toEqual({ state: 'read', reasons: [] });
+  });
+
+  test('a real pointer already down folds again on its next move', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const el = book.getBlockElement();
+    const { left, top, width } = book.getBoundsRect();
+    const x = left + width - 5;
+    pointer(el, 'pointerdown', x, top + 5);
+
+    let inside: string | null = null;
+    book.once('flip', () => {
+      pointer(el, 'pointermove', x - 40, top + 5);
+      inside = book.getState();
+    });
+    book.turnToPage(3);
+    expect({ inside, after: book.getState() }).toEqual({ inside: 'read', after: 'read' });
+
+    pointer(el, 'pointermove', x - 60, top + 5);
+    expect(book.getState()).toBe('user_fold');
+    pointer(el, 'pointercancel', x - 60, top + 5);
+    expect(rest(book)).toEqual({ state: 'read', animating: false, page: 3 });
+  });
+
+  test('a press made inside the jump does not block the next real one', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const el = book.getBlockElement();
+    const { left, top, width } = book.getBoundsRect();
+    const x = left + width - 5;
+    book.once('flip', () => {
+      pointer(el, 'pointerdown', x, top + 100);
+    });
+    book.turnToPage(3);
+    pointer(el, 'pointerup', x, top + 100);
+    expect(rest(book)).toEqual({ state: 'read', animating: false, page: 3 });
+
+    pointer(el, 'pointerdown', x, top + 100);
+    pointer(el, 'pointermove', x - 60, top + 100);
+    expect(book.getState()).toBe('user_fold');
+  });
+});
+
+describe('where the barrier ends', () => {
+  test('a `flip` listener may turn the NEW pages of a swap', () => {
+    const { book } = makeBook({ pageCount: 6, flippingTime: 400 });
+    book.turnToPage(5);
+    const reasons = recordRejections(book);
+    let started: boolean | null = null;
+    book.once('flip', () => {
+      started = book.flipPrev();
+    });
+    book.updateFromHtml(makePages(3));
+    expect({ started, reasons }).toEqual({ started: true, reasons: [] });
+  });
+
+  for (const [name, run] of [
+    ['a jump', (book: PageFlip) => book.turnToPage(3)],
+    ['a swap', (book: PageFlip) => book.updateFromHtml(makePages(5))],
+  ] as const) {
+    test(`a turnRejected listener cannot turn the page after ${name}`, () => {
+      const { book } = midTurn();
+      const reasons = recordRejections(book);
+      const retries: boolean[] = [];
+      onFirstRead(book, () => {
+        book.flipNext();
+      });
+      book.on('turnRejected', () => {
+        retries.push(book.flipNext());
+      });
+      run(book);
+      expect({ retries, reasons, animating: book.isAnimating() }).toEqual({
+        retries: [false],
+        reasons: ['superseded'],
+        animating: false,
+      });
+      expect(book.flipNext()).toBe(true);
+    });
+  }
+});
+
+describe('a throwing listener does not decide what the engine finishes', () => {
+  const failing = (book: PageFlip, event: 'turnRejected' | 'pagesChanged' | 'flip'): void => {
+    book.once(event, () => {
+      throw new Error(event);
+    });
+  };
+  const failingRead = (book: PageFlip): void => {
+    onFirstRead(book, () => {
+      book.flipNext();
+      throw new Error('read');
+    });
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** Errors the engine handed to the host's uncaught handler. */
+  const uncaught = (): string | undefined =>
+    errorOf(() => {
+      vi.runAllTimers();
+    });
+
+  for (const [name, swap] of [
+    ['updateFromHtml', (book: PageFlip) => book.updateFromHtml(makePages(4))],
+    ['loadFromHTML', (book: PageFlip) => book.loadFromHTML(makePages(4))],
+    ['replacePages', (book: PageFlip) => replacePages(book, 4)],
+  ] as const) {
+    test(`turnRejected throws during ${name}: the new pages are in, and the caller hears`, () => {
+      const { book } = midTurn();
+      onFirstRead(book, () => {
+        book.flipNext();
+      });
+      const seen: unknown[] = [];
+      book.on('turnRejected', (e) => seen.push([e.data.reason, book.getPageCount()]));
+      failing(book, 'turnRejected');
+
+      const error = errorOf(() => {
+        swap(book);
+      });
+      expect({ error, seen, pages: book.getPageCount() }).toEqual({
+        error: 'Error: turnRejected',
+        seen: [['superseded', 4]],
+        pages: 4,
+      });
+      expect(book.flipNext()).toBe(true);
+    });
+
+    test(`read and turnRejected both throw during ${name}: read wins`, () => {
+      const { book } = midTurn();
+      failingRead(book);
+      failing(book, 'turnRejected');
+      const error = errorOf(() => {
+        swap(book);
+      });
+      expect({ error, uncaught: uncaught() }).toEqual({
+        error: 'Error: read',
+        uncaught: 'Error: turnRejected',
+      });
+      // As before this fix, an error out of `read` stops the swap itself.
+      expect(book.getPageCount()).toBe(10);
+      expect(book.flipNext()).toBe(true);
+    });
+  }
+
+  test('pagesChanged and turnRejected both throw: pagesChanged wins', () => {
+    const { book } = midTurn();
+    onFirstRead(book, () => {
+      book.flipNext();
+    });
+    failing(book, 'pagesChanged');
+    failing(book, 'turnRejected');
+    const error = errorOf(() => {
+      book.updateFromHtml(makePages(4));
+    });
+    expect({ error, uncaught: uncaught(), pages: book.getPageCount() }).toEqual({
+      error: 'Error: pagesChanged',
+      uncaught: 'Error: turnRejected',
+      pages: 4,
+    });
+  });
+
+  test('flip and turnRejected both throw during a jump: flip wins', () => {
+    const { book } = makeBook({ pageCount: 8 });
+    book.once('flip', () => {
+      book.flipNext();
+    });
+    failing(book, 'flip');
+    failing(book, 'turnRejected');
+    const error = errorOf(() => {
+      book.turnToPage(3);
+    });
+    expect({ error, uncaught: uncaught(), page: book.getCurrentPageIndex() }).toEqual({
+      error: 'Error: flip',
+      uncaught: 'Error: turnRejected',
+      page: 3,
+    });
+    expect(book.flipNext()).toBe(true);
+  });
+});
+
+/**
+ * The React binding relies on this to avoid reporting one refusal twice: the
+ * engine reports a barrier refusal itself, and stays silent when a newer turn
+ * overtook `flipToPage`.
+ */
+describe('what a `false` from flipToPage looks like from outside', () => {
+  const watch = (book: PageFlip) => {
+    const seen = { count: 0 };
+    book.on('flip', () => (seen.count += 1));
+    book.on('changeState', () => (seen.count += 1));
+    return seen;
+  };
+
+  test('refused by the barrier: no event during the call, one `superseded` later', () => {
+    const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+    const reasons = recordRejections(book);
+    const seen = watch(book);
+    const calls: unknown[] = [];
+    book.once('flip', () => {
+      for (const page of [1, 2]) {
+        const before = seen.count;
+        calls.push([book.flipToPage(page), seen.count - before, reasons.length]);
+      }
+    });
+    book.turnToPage(5);
+    expect(calls).toEqual([
+      [false, 0, 0],
+      [false, 0, 0],
+    ]);
+    expect(reasons).toEqual(['superseded']);
+  });
+
+  for (const [name, event] of [
+    ['from the outgoing `flip`', 'flip'],
+    ['from its own `flipping`', 'changeState'],
+  ] as const) {
+    test(`overtaken by a newer turn ${name}: an event during the call, no rejection`, () => {
+      const { book } = makeBook({ pageCount: 8, flippingTime: 400 });
+      if (event === 'flip') {
+        book.flipNext();
+        tick(16);
+      }
+      const reasons = recordRejections(book);
+      const seen = watch(book);
+      book.once(event, () => {
+        book.flipNext();
+      });
+      expect(book.flipToPage(5)).toBe(false);
+      expect(seen.count).toBeGreaterThan(0);
+      expect(reasons).toEqual([]);
+    });
+  }
 });
