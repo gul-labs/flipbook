@@ -182,6 +182,34 @@ export function throwFirst(errors: unknown[]): void {
 }
 
 /**
+ * Run every step, whatever an earlier one throws, then {@link throwFirst}. For
+ * work a listener's error must not leave half done.
+ */
+export function finishAll(...steps: Array<() => void>): void {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+  }
+  throwFirst(errors);
+}
+
+/**
+ * A payload of its own for each listener, down to the array of visible pages:
+ * one handler changing `e.data` must not rewrite what the next one is told.
+ *
+ * Not `structuredClone`: older Safari and Jest's jsdom do not have it.
+ */
+function copyOf<T extends object>(data: T): T {
+  const copy: T & Partial<BookSnapshot> = { ...data };
+  if (copy.visiblePages) copy.visiblePages = [...copy.visiblePages];
+  return copy;
+}
+
+/**
  * A class implementing a basic event model
  */
 export abstract class EventObject {
@@ -198,6 +226,14 @@ export abstract class EventObject {
    * engine documents as legal everywhere else.
    */
   private deferDepth = 0;
+
+  /**
+   * What listeners threw out of {@link EventObject.trigger}. It is how a caller
+   * that catches tells a consumer's `PageFlipError` from one of the engine's own:
+   * by identity, since a listener may throw any code. All of them: a turn makes
+   * more than one announcement, and it is the first error that reaches the caller.
+   */
+  protected readonly listenerErrors = new WeakSet<object>();
 
   /**
    * E4: the event name is constrained to `FlipbookEventMap`.
@@ -459,9 +495,7 @@ export abstract class EventObject {
 
     for (const callback of listeners) {
       try {
-        // A fresh event object per listener: one handler mutating `e` must not
-        // be able to rewrite what the next one is told.
-        callback({ data, object: app });
+        callback({ data: copyOf(data), object: app });
       } catch (err: unknown) {
         (errors ??= []).push(err);
       }
@@ -489,6 +523,9 @@ export abstract class EventObject {
       return;
     }
 
+    // Not `instanceof`, which runs the code of a thrown `Proxy`. A primitive is
+    // never taken for an error of the engine.
+    if (Object(errors[0]) === errors[0]) this.listenerErrors.add(errors[0] as object);
     throwFirst(errors);
   }
 }

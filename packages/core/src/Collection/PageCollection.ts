@@ -10,9 +10,11 @@ import { PageDensity } from '../Page/Page';
 import {
   EMIT_PAGE_INDEX,
   INHERIT_PAGE_INDEX,
+  LOAD_GENERATION,
   SEED_OPENING_INDEX,
   SET_SPREAD_INDEX,
   VISIBLE_PAGES,
+  WITHOUT_TARGET,
 } from '../internal';
 import type { PageFlip } from '../PageFlip';
 import { FlipDirection } from '../Flip/Flip';
@@ -127,6 +129,8 @@ export class PageCollection {
    * Load pages
    */
   public load(): void {
+    const generation = this.app[LOAD_GENERATION];
+
     for (const pageElement of this.pagesElement) {
       const page = new Page(
         this.render,
@@ -135,6 +139,9 @@ export class PageCollection {
       );
 
       page.load();
+      // The class a page gets runs its `attributeChangedCallback`. One that
+      // loads other pages has replaced this load.
+      if (this.app[LOAD_GENERATION] !== generation) return;
       this.pages.push(page);
     }
 
@@ -147,8 +154,7 @@ export class PageCollection {
   public destroy(): void {
     // Dropping the array released nothing the pages themselves owned — for
     // canvas, a decoded bitmap and live load callbacks per page.
-    for (const page of this.pages) page.dispose();
-
+    const { pages } = this;
     this.pages = [];
 
     // PC3. The spread tables outlived the pages they index, so a destroyed
@@ -167,6 +173,9 @@ export class PageCollection {
     this.landscapeSpread = [];
     this.portraitSpread = [];
     this.currentSpreadIndex = 0;
+
+    // Last: it can run a page's own code, which must not find half a book.
+    for (const page of pages) page.dispose();
   }
 
   /**
@@ -184,7 +193,10 @@ export class PageCollection {
 
     let start = 0;
     if (this.isShowCover) {
+      const generation = this.app[LOAD_GENERATION];
       at(this.pages, 0).setDensity(PageDensity.HARD);
+      // As in `load`: that wrote a class.
+      if (this.app[LOAD_GENERATION] !== generation) return;
       this.landscapeSpread.push([start]);
       start++;
     }
@@ -450,7 +462,7 @@ export class PageCollection {
     // read `getSpread()[length]`, which throws inside `showSpread`.
     if (this.currentSpreadIndex < this.getSpread().length - 1) {
       this.currentSpreadIndex++;
-      this.showSpread();
+      this.arriveAt(this.headOfSpread());
     }
   }
 
@@ -460,7 +472,7 @@ export class PageCollection {
   public showPrev(): void {
     if (this.currentSpreadIndex > 0) {
       this.currentSpreadIndex--;
-      this.showSpread();
+      this.arriveAt(this.headOfSpread());
     }
   }
 
@@ -476,14 +488,15 @@ export class PageCollection {
    * @param {number} pageNum - Page index (from 0s)
    */
   public show(pageNum: number | null = null): void {
-    pageNum ??= this.currentPageIndex;
+    const target = pageNum ?? this.arriving ?? this.currentPageIndex;
 
-    if (pageNum < 0 || pageNum >= this.pages.length) return;
+    if (target < 0 || target >= this.pages.length) return;
 
-    const spreadIndex = this.getSpreadIndexByPage(pageNum);
+    const spreadIndex = this.getSpreadIndexByPage(target);
     if (spreadIndex !== null) {
       this.currentSpreadIndex = spreadIndex;
-      this.showSpread();
+      if (pageNum === null) this.showSpread();
+      else this.arriveAt(pageNum);
     }
   }
 
@@ -510,11 +523,61 @@ export class PageCollection {
     }
   }
 
+  /** How many times a spread has been shown. */
+  private shows = 0;
+  /**
+   * The page that a jump or a turn is showing, until that call is done: a resize from
+   * a page's own callback meanwhile, or several, are not to undo it. For `show(page)`
+   * the page asked for, not the head of its spread, which can be another page once the
+   * book is in the other orientation. A turn, `flipToPage` too, only knows the spread
+   * it goes to, so for that it is the head.
+   */
+  private arriving: number | null = null;
+
+  private arriveAt(page: number): void {
+    this.arriving = page;
+    try {
+      this.showSpread();
+    } finally {
+      this.arriving = null;
+    }
+  }
+
+  /**
+   * Run the consumer's listeners. The book reports the page it is on by then, and what
+   * they change is about that one: with the target still there, a listener that sizes
+   * the book by its page would go back and forth between the two for ever. Afterwards
+   * the target is back, unless they had another spread shown. The same one drawn
+   * again is still on the way to the target.
+   */
+  public [WITHOUT_TARGET](listeners: () => void): void {
+    const { arriving } = this;
+    const shown = this.getSpread()[this.currentSpreadIndex];
+    this.arriving = null;
+    try {
+      listeners();
+    } finally {
+      // Each orientation has spreads of its own.
+      if (this.getSpread()[this.currentSpreadIndex] === shown) this.arriving = arriving;
+    }
+  }
+
+  private headOfSpread(): number {
+    return at(at(this.getSpread(), this.currentSpreadIndex), 0);
+  }
+
   /**
    * Show current spread
    */
   private showSpread(): void {
-    const spread = at(this.getSpread(), this.currentSpreadIndex);
+    const spreadIndex = this.currentSpreadIndex;
+    const spread = at(this.getSpread(), spreadIndex);
+    // The class a page gets below can run its own code. If that loaded other
+    // pages, this collection is empty; if it turned the book, or changed its
+    // orientation, a later spread has been shown and announced, maybe with the same
+    // index. Either way the rest of this one is stale.
+    const show = (this.shows += 1);
+    const overtaken = (): boolean => this.pages.length === 0 || this.shows !== show;
     // Named for what it IS — the spread HEAD, the page read first — not for
     // where it lands. It is the left leaf only in a left-bound book; under
     // `rtl` the same index is the RIGHT leaf, and a side-shaped name would
@@ -562,6 +625,7 @@ export class PageCollection {
       const tail = at(this.pages, tailIdx);
 
       this.render.setLeftPage(rtl ? tail : head);
+      if (overtaken()) return;
       this.render.setRightPage(rtl ? head : tail);
     } else if (this.render.getOrientation() === Orientation.LANDSCAPE) {
       // A landscape spread holding one leaf is either the front cover — which
@@ -590,6 +654,7 @@ export class PageCollection {
       const onLeft = rtl ? !isTail : isTail;
 
       this.render.setLeftPage(onLeft ? lone : null);
+      if (overtaken()) return;
       this.render.setRightPage(onLeft ? null : lone);
     } else {
       // PORTRAIT DOES NOT MIRROR, and this is the trap in "just swap the
@@ -609,6 +674,7 @@ export class PageCollection {
       this.render.setLeftPage(null);
       this.render.setRightPage(at(this.pages, headIdx));
     }
+    if (overtaken()) return;
 
     // Unchanged, and it must be: the spread HEAD is the first page read, in
     // both readings. "Page 5" means the same page whichever way the book binds,

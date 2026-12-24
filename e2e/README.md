@@ -151,3 +151,19 @@ writes itself. Used by:
 
 `trusted-types.spec.ts` builds its own book, because `mountBook` writes markup,
 which is what that policy forbids.
+
+## The React binding (`react-lab.ts`)
+
+`react-*.spec.ts` drive `examples/react-fixture` (port 4176), which renders
+nothing until a test describes the book it needs through `window.lab`. It is a
+fixture, not an example to copy from. The build aliases both packages to `src`.
+
+| Spec                        | What it asserts                                                                                                          |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `react-lazy-window.spec.ts` | `lazyRadius` with component pages: no turn, drag or press lost, no blank page at rest; page keys; iframe and shadow root |
+| `react-engine-life.spec.ts` | Opening turns, `style` with `hardCovers`, `loadFromHTML()` through the handle, focus as its page turns away              |
+
+The page's clock is stopped, and a test moves it with `play(ms)`. React keeps
+real time, so its work falls between two frames, on a slow runner as on a fast
+one. The focus tests open the book with the `real` clock: what they guard is the
+browser's own step at the end of a frame.

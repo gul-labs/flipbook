@@ -172,8 +172,17 @@ export const GET_FLIP = Symbol('flipbook.getFlip');
 export const VISIBLE_PAGES = Symbol('flipbook.visiblePages');
 
 /**
- * Re-bases the collection on another spread WITHOUT showing it. `Flip`'s seam,
- * used to select the two leaves of a turn and to re-base before a commit.
+ * Which load the book is on. `UI` compares it while it adopts pages: a page's
+ * own `connectedCallback` can start a newer one, or destroy the engine.
+ */
+export const LOAD_GENERATION = Symbol('flipbook.loadGeneration');
+
+/** The outgoing pages of updateFromHtml must no longer be laid out. */
+export const REPLACING_PAGES = Symbol('flipbook.replacingPages');
+
+/**
+ * Re-bases the collection on another spread WITHOUT showing it. Flip borrows
+ * the index to select the turning leaves. PageFlip realigns it on rotation.
  *
  * Public, it wrote `currentSpreadIndex` while leaving `currentPageIndex`
  * behind, so the book displayed one spread and believed it was on another —
@@ -219,3 +228,10 @@ export const SET_ORIENTATION_STYLE = Symbol('flipbook.setOrientationStyle');
  * one settle.
  */
 export const DROP_POINTER_GESTURE = Symbol('flipbook.dropPointerGesture');
+
+/**
+ * Runs the consumer's listeners without the page that a jump is still showing.
+ * `PageFlip.dispatch` only: called by anyone else, it would let a resize undo the
+ * jump, and `getCurrentPageIndex()` answer for another page than was asked for.
+ */
+export const WITHOUT_TARGET = Symbol('flipbook.withoutTarget');

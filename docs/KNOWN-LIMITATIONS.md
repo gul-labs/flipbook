@@ -43,6 +43,48 @@ Binding-owned host wrappers would be cleaner but break DOM-selector consumers
 `position` / `left` / `top` / `width` / `height` / `clip-path` on the root.
 See also [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
 
+### Members of its own that a page must not have
+
+The engine adds, moves, copies and removes a page with the DOM's own methods, so a
+form page with a field named `remove`, or a custom element with a `matches` of its
+own, works. `classList`, `style`, `dataset` and `cloneNode` it does use from the
+page itself, as 3.2.3 did. `cloneNode` may be the page's own on purpose, and going
+past the page for the others would add work to every frame of a turn. A page that
+hides one of them behind something else cannot be used.
+
+### Reading order after a reorder in Safari
+
+When `updateFromHtml` gets pages that are already in the book in another order,
+Safari (WebKit 27.2) keeps them in their old DOM order. The book shows and turns
+the new order, and every control works, but Tab and screen readers meet two pages
+of one spread in the old one.
+
+An update that also adds pages is affected as a whole. A new page goes in behind
+the page before it, and where that one was left behind, so is the new page:
+`[A, B, C]` updated to `[C, B, New, A]` reads `A, B, New, C`. An update that only
+adds or removes pages reads correctly.
+
+**Why:** WebKit has no `Element.moveBefore`. Any other way of moving a page
+reloads its iframes and drops its focus and scroll offsets. Browsers that have the
+method (Chromium) get the right order.
+
+**What to do:** if the order matters more than that state, take the page elements
+out of the book first: `updateFromHtml([])`, then `updateFromHtml(pages)`, then
+`turnToPage` to the page the reader was on. In the React binding React orders the
+pages.
+
+### Two copies of the engine on one page
+
+Pages handed from a book of one copy of the engine to a book of another copy (two
+bundles, or CJS beside ESM) from inside a callback can be lost or restored out of
+order. The same in 3.2.3. A page that is on screen in a book of another copy is not
+hidden.
+
+**Why:** which book has a page is recorded per copy
+(`packages/core/src/UI/UI.ts:97`).
+
+**What to do:** use one copy of the engine per page.
+
 ### Mid-fold paint residue
 
 Resting redraw is **0** style writes. Mid-fold soft landscape still pays ~**44**
@@ -80,6 +122,31 @@ unsupported. With `respectInteractiveContent`, `video[controls]`,
 `<video>` without controls still swipes. `read` fires after the clone is
 removed, on a completed turn and on `cancelTurn()`. Full contract:
 [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
+
+### A `<select>` that a custom element rebuilds, in the portrait fold
+
+The copy that folds in portrait gets the choice the reader made in each
+`<select>`. If a custom element builds its `<select>` again whenever it is created,
+the copy holds a new one. It is left alone if its markup differs, but one with
+identical markup in the same place gets the reader's choice too, for the length of
+the turn. The page itself is not affected.
+
+**Why:** nothing tells the two apart from outside.
+
+### CSS animations restart in the portrait fold
+
+All browsers. The copy that folds in portrait starts the CSS animations of the
+page from the beginning, including those that had finished. The page itself is not
+affected, and landscape turns make no copy.
+
+**Why:** a browser starts the animations of every element it adds. Carrying the
+progress over means matching the running animations of two trees on every turn, and
+finished ones are not listed at all.
+
+**What to do:** stop them in the copy with
+`[data-stf-clone] * { animation: none !important }`, and give the animated element its end
+state as its normal style. Or make the page `data-density="hard"`, which is not
+copied.
 
 ### Playback is the host's job
 

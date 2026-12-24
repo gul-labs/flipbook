@@ -1,3 +1,4 @@
+import { attributeOf } from './pageNode';
 import type { PageFlip } from '@gullabs/flipbook-core';
 
 /**
@@ -105,8 +106,15 @@ export interface LeafClassGuard {
  * into the page's flow, and no later turn repaired them. An observer rather
  * than an effect, because a page component may re-render without this binding
  * rendering at all. It runs in a microtask, so before the browser paints.
+ *
+ * `pageFlip().destroy()` tells the binding nothing, but takes the engine's block
+ * out of the root, so this hears of it: `onDestroyed`.
  */
-export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
+export function guardLeafClasses(
+  engine: PageFlip,
+  root: Element,
+  onDestroyed: () => void,
+): LeafClassGuard {
   // Absent in some test and embedded DOMs: the book works, unguarded.
   if (typeof MutationObserver === 'undefined') {
     return { watch: () => undefined, flush: () => undefined, stop: () => undefined };
@@ -122,6 +130,10 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
 
   const repair = (records: MutationRecord[]): void => {
     if (records.length === 0) return;
+    if (engine.isDestroyed()) {
+      onDestroyed();
+      return;
+    }
 
     const history = new Map<Element, Array<Set<string>>>();
     for (const { target, oldValue } of records) {
@@ -134,7 +146,7 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
     // Most records are the engine's own, once or twice a turn: stop there.
     const repairs: Array<[Element, Set<string>]> = [];
     for (const [leaf, values] of history) {
-      const wanted = engineClassesAfter([...values, tokensOf(leaf.getAttribute('class'))]);
+      const wanted = engineClassesAfter([...values, tokensOf(attributeOf(leaf, 'class'))]);
       if (wanted !== null) repairs.push([leaf, wanted]);
     }
     if (repairs.length === 0) return;
@@ -158,6 +170,9 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
 
   const observer = new MutationObserver(repair);
   const flush = (): void => repair(observer.takeRecords());
+  // Only to hear of the end: `repair` finds no page in the root itself.
+  const watchRoot = (): void => observer.observe(root, { childList: true });
+  watchRoot();
 
   const settle = (): void => {
     flush();
@@ -177,16 +192,28 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
   engine.on('changeState', settle);
   engine.on('flip', settle);
   engine.on('changeOrientation', settle);
+  // A repaired page can leave without a turn. Forget it before its next
+  // owner uses the element, including when the engine is refreshed directly.
+  engine.on('pagesChanged', () => {
+    if (shownHere.size === 0) return;
+    const kept = new Set<Element | null>();
+    for (let i = 0; i < engine.getPageCount(); i += 1) kept.add(engine.getPageElement(i));
+    for (const leaf of shownHere) if (!kept.has(leaf)) shownHere.delete(leaf);
+  });
 
   return {
     watch: (leaves) => {
       flush();
       observer.disconnect();
+      watchRoot();
       for (const leaf of leaves) {
         observer.observe(leaf, { attributeFilter: ['class'], attributeOldValue: true });
       }
     },
     flush,
-    stop: () => observer.disconnect(),
+    stop: () => {
+      observer.disconnect();
+      shownHere.clear();
+    },
   };
 }

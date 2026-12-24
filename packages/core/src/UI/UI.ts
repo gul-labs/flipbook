@@ -3,13 +3,14 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { engineDiv } from '../dom';
-import { GET_RENDER, GET_COLLECTION, GET_FLIP } from '../internal';
+import { addClass, detach, engineDiv, isElement, markBlock, nodeOf } from '../dom';
+import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
+import { finishAll } from '../Event/EventObject';
 import type { FlipSetting } from '../Settings';
 import { FlipCorner, FlippingState } from '../Flip/Flip';
 import { Orientation } from '../Render/Render';
-import { ensureFlipbookStyles } from '../styles';
+import { ensureStylesFor } from '../styles';
 import { ALL_POINTERS } from '../Settings';
 import { FLIPBOOK_INTERACTIVE_SELECTOR } from '../interactive';
 import { DROP_POINTER_GESTURE, SET_ORIENTATION_STYLE } from '../internal';
@@ -108,12 +109,13 @@ let adoptions = 0;
  * out, below the content and after it in reading direction. Overlay scrollbars
  * take no such space and cannot be told from the content under them.
  */
-function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: Element): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: HTMLElement): boolean {
+  if (!target) return false;
 
   const style = getComputedStyle(target);
   if (!/auto|scroll/.test(style.overflow)) return false;
 
+  // An SVG element has no `offsetWidth`: everything below is then `NaN`, no bar.
   const { clientWidth, clientHeight } = target;
   const { borderLeftWidth, borderRightWidth, borderBottomWidth } = style;
   const barWidth =
@@ -143,8 +145,6 @@ export class UI {
   private readonly app: PageFlip;
   private readonly wrapper: HTMLElement;
   private distElement!: HTMLElement;
-
-  private items: NodeListOf<HTMLElement> | HTMLElement[];
 
   /**
    * Leaves this UI moved into `.stf__block` itself, and what they looked like
@@ -209,7 +209,7 @@ export class UI {
   ) {
     // C5: a strict-CSP host ships the exported stylesheet itself and tells
     // the engine not to try — an injected <style> there is dead on arrival.
-    if (setting.injectStyles) ensureFlipbookStyles();
+    if (setting.injectStyles) ensureStylesFor(inBlock);
 
     this.parentElement = inBlock;
 
@@ -239,12 +239,10 @@ export class UI {
 
     // Second wrapper to HTML page
     this.distElement = engineDiv('block');
+    markBlock(this.distElement, true);
     this.wrapper.append(this.distElement);
 
-    this.items = items;
-    for (const item of items) {
-      this.adopt(item);
-    }
+    this.adoptAll(items);
 
     this.setHandlers();
   }
@@ -386,6 +384,7 @@ export class UI {
 
     this.distElement.remove();
     this.wrapper.remove();
+    markBlock(this.distElement, false);
 
     // Hand the host element back the way its owner left it, last one out. Until
     // then its styles and classes belong to the newest book still on it, which
@@ -447,7 +446,7 @@ export class UI {
    *   exactly the engine's own class names come off — minus any the leaf
    *   already had when it was adopted.
    */
-  public clear(): void {
+  public clear(beforeRestore?: () => boolean): void {
     // Hand back only what we took, to WHERE we took it from. See `adopted`.
     //
     // Reverse order, and that is load-bearing: consecutive pages are each
@@ -460,16 +459,27 @@ export class UI {
     //
     // By when each leaf was FIRST adopted, not by this map's own order: a
     // reload may have taken them over from the last book in another one.
+    const leaves = Array.from(this.adopted);
+    if (beforeRestore && !beforeRestore()) return;
     let following: HTMLElement | null = null;
-    for (const [item, original] of Array.from(this.adopted).sort(
-      ([, a], [, b]) => b.order - a.order,
-    )) {
-      this.undress(item);
+    for (const [item, original] of leaves.sort(([, a], [, b]) => b.order - a.order)) {
+      // Not one that a page's own code has given to a book, dropped, or put somewhere
+      // else meanwhile. But one that such a book has handed back already is put in its
+      // place again: what it goes in front of was not there yet.
+      if (
+        !this.undress(item, original) &&
+        (leafOwner.has(item) || nodeOf(item, 'parentNode') !== this.homeOf(original))
+      ) {
+        continue;
+      }
       this.restorePosition(item, original, following);
       following = item;
     }
+  }
 
-    this.adopted.clear();
+  /** What a leaf is handed back into: the host, if it was in nothing when adopted. */
+  private homeOf(original: AdoptedLeaf): Node {
+    return original.parent ?? this.parentElement;
   }
 
   /**
@@ -492,46 +502,71 @@ export class UI {
     original: AdoptedLeaf,
     following: HTMLElement | null,
   ): void {
-    const parent = original.parent ?? this.parentElement;
+    const parent = this.homeOf(original);
     // No sibling after it in a real parent: it was the last child, and is again.
     const next = original.parent && !original.nextSibling ? null : following;
-    const anchor = [original.nextSibling, next].find((node) => node?.parentNode === parent);
+    const anchor = [original.nextSibling, next].find(
+      (node) => !!node && nodeOf(node, 'parentNode') === parent,
+    );
+    // Moving it would take the focus from a field in it.
+    if (nodeOf(item, 'parentNode') === parent && nodeOf(item, 'nextSibling') === (anchor ?? null)) {
+      return;
+    }
 
-    parent.insertBefore(item, anchor ?? null);
+    Node.prototype.insertBefore.call(parent, item, anchor ?? null);
   }
 
   /**
-   * Undo the engine's styling of one adopted leaf. See `clear()` for why the
-   * inline style is restored but the classes are only subtracted. No-op for a
-   * node this UI never adopted.
+   * Undo the engine's styling of one adopted leaf and forget it, before it is
+   * moved. See `clear()` for why the inline style is restored but the classes are
+   * only subtracted.
+   *
+   * `false` when the leaf is no longer the caller's to move. Either write runs
+   * the page's `attributeChangedCallback`, and one that loads other pages has
+   * dropped this leaf, taken it over, or kept it (see `updateItems`).
+   *
+   * Nor when it is for another book and that one no longer wants it (`unwanted`):
+   * then the record stays, or nobody could hand the leaf back.
    */
-  private undress(item: HTMLElement): void {
-    const original = this.adopted.get(item);
-    if (original === undefined) return;
+  private undress(
+    item: HTMLElement,
+    original: AdoptedLeaf,
+    unwanted: () => boolean = () => false,
+  ): boolean {
+    const taken = (): boolean => this.adopted.get(item) !== original || unwanted();
+
+    if (taken()) return false;
+    item.style.cssText = original.cssText;
+    if (taken()) return false;
+
+    for (const name of ENGINE_LEAF_CLASSES) {
+      if (!original.preexistingEngineClasses.includes(name)) item.classList.remove(name);
+      // The density classes come off the page as well when a turn changes how it is
+      // drawn, and what goes back on is the engine's, not the one it came with.
+      else if (/soft|hard/.test(name)) addClass(item, name);
+      if (taken()) return false;
+    }
 
     // Or the entry keeps this UI, and the whole engine behind it, alive for as
     // long as the consumer keeps the page.
     leafOwner.delete(item);
-
-    item.style.cssText = original.cssText;
-
-    for (const name of ENGINE_LEAF_CLASSES) {
-      if (!original.preexistingEngineClasses.includes(name)) item.classList.remove(name);
-    }
+    this.adopted.delete(item);
+    return true;
   }
 
   /**
-   * Move a leaf into the block, remembering that we were the one who moved it
-   * and what it looked like beforehand.
+   * Move a leaf into the block, after `previous`, remembering that we were the one
+   * who moved it and what it looked like beforehand.
    *
    * The snapshot has to be taken HERE, before the leaf is ever drawn: `draw()`
    * overwrites engine style on the first frame, so anything captured later is
    * the engine's own styling, not the consumer's.
    */
-  private adopt(item: HTMLElement): void {
-    const dist = this.distElement;
-    if (item.parentElement === dist) return;
-
+  private adopt(
+    item: HTMLElement,
+    previous: HTMLElement | undefined,
+    superseded: () => boolean,
+  ): void {
     if (!this.adopted.has(item)) {
       // Handed over from another UI: a second `loadFromHTML` with the same
       // pages builds this one while the old one still holds them. A snapshot
@@ -540,31 +575,89 @@ export class UI {
       // also what stops the old UI, on its way out, from taking the pages back
       // out of the new book.
       const owner = leafOwner.get(item);
-      const inherited = owner?.adopted.get(item);
-      if (owner && inherited) {
-        owner.undress(item);
-        owner.adopted.delete(item);
+      let inherited = owner?.adopted.get(item);
+      if (owner && inherited && !owner.undress(item, inherited, superseded)) {
+        if (superseded() || leafOwner.has(item)) return;
+        // The old UI has handed it back meanwhile: it comes from the host now.
+        inherited = undefined;
       }
       leafOwner.set(item, this);
 
       this.adopted.set(
         item,
-        inherited ?? {
-          cssText: item.style.cssText,
-          preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
-            item.classList.contains(name),
-          ),
-          // Captured HERE for the same reason the inline style is: after
-          // `appendChild` below the node's neighbours are the engine's, not the
-          // consumer's, and the original position is unrecoverable.
-          order: adoptions++,
-          parent: item.parentNode,
-          nextSibling: item.nextSibling,
-        },
+        // Of its own also when inherited, for the reason given in `updateItems`.
+        inherited
+          ? { ...inherited }
+          : {
+              cssText: item.style.cssText,
+              preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
+                item.classList.contains(name),
+              ),
+              // Captured HERE for the same reason the inline style is: after
+              // the move below the node's neighbours are the engine's, not the
+              // consumer's, and the original position is unrecoverable.
+              order: adoptions++,
+              parent: nodeOf(item, 'parentNode'),
+              nextSibling: nodeOf(item, 'nextSibling'),
+            },
       );
     }
 
-    dist.appendChild(item);
+    // Found only now: undressing the leaf can run its own code, which moves others.
+    const dist = this.distElement;
+    const behind = previous !== undefined && nodeOf(previous, 'parentNode') === dist;
+    dist.insertBefore(item, behind ? nodeOf(previous, 'nextSibling') : dist.firstChild);
+  }
+
+  /**
+   * Adopt the pages of one load, in order, until done or a page ends it.
+   *
+   * Moving a page runs its `connectedCallback` and `disconnectedCallback`, and
+   * one that loads other pages, or destroys the engine, has replaced this load.
+   * Going on would take pages back out of the newer book.
+   *
+   * Tab and screen readers follow the DOM, so it has to follow the page order.
+   * A page new to the book goes in at its place. One that is in it already is
+   * moved only where the browser has `moveBefore`: any other way of moving it
+   * reloads its iframes and drops its focus and scroll offsets. A page this UI
+   * did not adopt is its owner's to move (React's portal), never ours.
+   */
+  private adoptAll(
+    items: NodeListOf<HTMLElement> | HTMLElement[],
+    generation = this.app[LOAD_GENERATION],
+  ): void {
+    const dist = this.distElement;
+    const placed: HTMLElement[] = [];
+    const after = (page: HTMLElement): ChildNode | null => nodeOf(page, 'nextSibling');
+    const inBlock = (page: HTMLElement): boolean => nodeOf(page, 'parentElement') === dist;
+    const superseded = (): boolean => this.app[LOAD_GENERATION] !== generation;
+
+    for (const item of items) {
+      const previous = placed[placed.length - 1];
+
+      if (!inBlock(item)) {
+        this.adopt(item, previous, superseded);
+      } else if (
+        previous &&
+        'moveBefore' in dist &&
+        Node.prototype.compareDocumentPosition.call(item, previous) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ) {
+        // The page with the focus stays and the others move around it: moving
+        // it would scroll the focused control back into view.
+        const stays = Element.prototype.matches.call(item, ':focus-within');
+        for (const page of stays ? placed : [item]) {
+          if (this.adopted.has(page)) {
+            dist.moveBefore(page, stays ? item : after(previous));
+          }
+          if (superseded()) return;
+        }
+      }
+
+      if (superseded()) return;
+      // Unless its own `connectedCallback` took it out again.
+      if (inBlock(item)) placed.push(item);
+    }
   }
 
   /**
@@ -576,38 +669,45 @@ export class UI {
     this.removeHandlers();
 
     const next = new Set<HTMLElement>(items);
+    const generation = this.app[LOAD_GENERATION];
 
-    // Drop only the leaves we adopted last time. `innerHTML = ''` also wiped
-    // the render's shadow elements, and it deletes nodes a framework may
-    // still consider its own (React portals its pages in here).
-    for (const previous of Array.from(this.items)) {
-      // Only leaves we adopted are ours to delete. A framework that rendered
-      // its page into the block still owns that node — removing it here is the
-      // same stale-parent failure `clear()` used to cause, just on the other
-      // side of the lifecycle. React removes its own pages; we must not.
-      if (!next.has(previous) && this.adopted.has(previous)) {
-        // Undress before dropping it: the consumer handed this node over and
-        // may well keep and reuse it, and a detached node still carrying
-        // `position:absolute` and a `clip-path` is the same U1 failure as one
-        // handed back by `clear()`.
-        this.undress(previous);
-        previous.remove();
-        this.adopted.delete(previous);
+    try {
+      // Drop only the leaves we adopted, whichever load they came from: one that
+      // was superseded half way has left some. `innerHTML = ''` also wiped
+      // the render's shadow elements, and it deletes nodes a framework may
+      // still consider its own (React portals its pages in here).
+      for (const [previous, original] of Array.from(this.adopted)) {
+        // Only leaves we adopted are ours to delete. A framework that rendered
+        // its page into the block still owns that node — removing it here is the
+        // same stale-parent failure `clear()` used to cause, just on the other
+        // side of the lifecycle. React removes its own pages; we must not.
+        if (next.has(previous)) {
+          // A record of its own, so that an older call that was handing this leaf
+          // back, and is still running, sees that it no longer may.
+          this.adopted.set(previous, { ...original });
+        } else {
+          // Undress before dropping it: the consumer handed this node over and
+          // may well keep and reuse it, and a detached node still carrying
+          // `position:absolute` and a `clip-path` is the same U1 failure as one
+          // handed back by `clear()`.
+          if (this.undress(previous, original)) detach(previous);
+          if (this.app[LOAD_GENERATION] !== generation) return;
+        }
       }
+
+      this.adoptAll(items, generation);
+    } finally {
+      // Also when a page made one of these calls throw: the book is still there. But
+      // a newer load has bound its own, and `destroy()` wants none.
+      if (this.app[LOAD_GENERATION] === generation) this.setHandlers();
     }
-
-    for (const item of items) {
-      this.adopt(item);
-    }
-
-    this.items = items;
-
-    this.setHandlers();
+    if (this.app[LOAD_GENERATION] !== generation) return;
 
     // B3.1: adopt/release may restore consumer cssText or bring a leaf whose
-    // inline styles changed while the engine was not looking. Bust every
-    // leaf memo so the next draw re-stamps (no-op if the collection is empty
-    // mid-updateFromHtml — new Pages start with a fresh cache anyway).
+    // inline styles changed while the engine was not looking. This is the
+    // OUTGOING book's cache: a finished update has new Pages, but one that
+    // throws in `pages.load()` keeps these, and they must restamp
+    // (failed-update-redraw.test.ts).
     if (!this.app.isDestroyed()) {
       try {
         this.app[GET_COLLECTION]().invalidateDrawCache();
@@ -827,13 +927,13 @@ export class UI {
    * seen and pressing it turned the page.
    */
   private checkTarget(e: PointerEvent): boolean {
-    const path = e.composedPath().filter((node) => node instanceof Element);
+    const path = e.composedPath().filter(isElement);
 
     return (
-      !isOnScrollbar(e, path[0]) &&
+      !isOnScrollbar(e, path[0] as HTMLElement | undefined) &&
       !(
         this.app.getSettings().respectInteractiveContent &&
-        path.some((node) => node.matches(FLIPBOOK_INTERACTIVE_SELECTOR))
+        path.some((node) => Element.prototype.matches.call(node, FLIPBOOK_INTERACTIVE_SELECTOR))
       )
     );
   }
@@ -1135,38 +1235,43 @@ export class UI {
       this.capturePointer(e.pointerId);
     }
 
-    if (this.app.getSettings().allowTouchScroll && isTouch) {
-      if (this.touchPoint !== null) {
-        if (
-          Math.abs(this.touchPoint.point.x - pos.x) > 10 ||
-          this.app.getState() !== FlippingState.READ
-        ) {
-          this.app.userMove(pos, true);
+    finishAll(
+      () => {
+        if (this.app.getSettings().allowTouchScroll && isTouch) {
+          if (this.touchPoint !== null) {
+            if (
+              Math.abs(this.touchPoint.point.x - pos.x) > 10 ||
+              this.app.getState() !== FlippingState.READ
+            ) {
+              this.app.userMove(pos, true);
+            }
+          }
+
+          if (this.app.getState() !== FlippingState.READ) {
+            if (e.cancelable) e.preventDefault();
+          }
+        } else {
+          this.app.userMove(pos, isTouch);
+          // Only once a fold is live — preventDefault on every locked move cancels
+          // pinch-zoom. CSS `touch-action: pinch-zoom` already blocks pan.
+          if (
+            !this.app.getSettings().allowTouchScroll &&
+            isTouch &&
+            this.app.getState() !== FlippingState.READ &&
+            e.cancelable
+          ) {
+            e.preventDefault();
+          }
         }
-      }
-
-      if (this.app.getState() !== FlippingState.READ) {
-        if (e.cancelable) e.preventDefault();
-      }
-    } else {
-      this.app.userMove(pos, isTouch);
-      // Only once a fold is live — preventDefault on every locked move cancels
-      // pinch-zoom. CSS `touch-action: pinch-zoom` already blocks pan.
-      if (
-        !this.app.getSettings().allowTouchScroll &&
-        isTouch &&
-        this.app.getState() !== FlippingState.READ &&
-        e.cancelable
-      ) {
-        e.preventDefault();
-      }
-    }
-
-    // Folding is this gesture's own doing. A listener that answered the fold
-    // with a turn has taken the book out of `user_fold` again.
-    if (this.touchPoint && this.app.getState() === FlippingState.USER_FOLD) {
-      this.touchPoint.begun = this.app[GET_FLIP]()?.begun;
-    }
+      },
+      () => {
+        // Folding is this gesture's own doing. A listener that answered the fold
+        // with a turn has taken the book out of `user_fold` again.
+        if (this.touchPoint && this.app.getState() === FlippingState.USER_FOLD) {
+          this.touchPoint.begun = this.app[GET_FLIP]()?.begun;
+        }
+      },
+    );
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -1179,45 +1284,52 @@ export class UI {
       const pos = this.getMousePos(e.clientX, e.clientY);
       let isSwipe = false;
 
-      if (this.touchPoint !== null) {
-        const dx = pos.x - this.touchPoint.point.x;
-        const distY = Math.abs(pos.y - this.touchPoint.point.y);
-        // Read live: caching this at construction meant `updateSettings` was
-        // accepted and reported back by `getSettings()` while the gesture kept
-        // using the old threshold.
-        const { swipeDistance } = this.app.getSettings();
+      // Before the turn: a listener's error comes out of that, and the press is over
+      // all the same.
+      const { touchPoint } = this;
+      this.touchPoint = null;
 
-        if (
-          Math.abs(dx) > swipeDistance &&
-          distY < swipeDistance * 2 &&
-          Date.now() - this.touchPoint.time < this.swipeTimeout
-        ) {
-          // `touchPoint.point` is relative to `distElement`; `rect.height` is the
-          // book's. Comparing them directly ignored `rect.top`, so on a book
-          // centred in a taller host every upper-half swipe was classified
-          // BOTTOM. `Flip.start` converts first — this call site was the odd one
-          // out. (`>=` matches `Flip.start`'s split exactly.)
-          const render = this.app[GET_RENDER]();
-          const bookPos = render.convertToBook(this.touchPoint.point);
-          const corner =
-            bookPos.y >= render.getRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
+      finishAll(
+        () => {
+          if (touchPoint !== null) {
+            const dx = pos.x - touchPoint.point.x;
+            const distY = Math.abs(pos.y - touchPoint.point.y);
+            // Read live: caching this at construction meant `updateSettings` was
+            // accepted and reported back by `getSettings()` while the gesture kept
+            // using the old threshold.
+            const { swipeDistance } = this.app.getSettings();
 
-          // A timer can turn or jump while the finger is down. That turn is not
-          // the pointer's to add to: a swipe released over it, or just after
-          // it, committed one page more. A turn already running at the press is
-          // no such thing, landed or not: that is a reader swiping quickly. The
-          // release is spent either way: it is no click.
-          if (this.app[GET_FLIP]()?.begun === this.touchPoint.begun) {
-            if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
-            else this.app.flipNext(corner);
+            if (
+              Math.abs(dx) > swipeDistance &&
+              distY < swipeDistance * 2 &&
+              Date.now() - touchPoint.time < this.swipeTimeout
+            ) {
+              // `touchPoint.point` is relative to `distElement`; `rect.height` is the
+              // book's. Comparing them directly ignored `rect.top`, so on a book
+              // centred in a taller host every upper-half swipe was classified
+              // BOTTOM. `Flip.start` converts first — this call site was the odd one
+              // out. (`>=` matches `Flip.start`'s split exactly.)
+              const render = this.app[GET_RENDER]();
+              const bookPos = render.convertToBook(touchPoint.point);
+              const corner =
+                bookPos.y >= render.getRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
+
+              isSwipe = true;
+
+              // A timer can turn or jump while the finger is down. That turn is not
+              // the pointer's to add to: a swipe released over it, or just after
+              // it, committed one page more. A turn already running at the press is
+              // no such thing, landed or not: that is a reader swiping quickly. The
+              // release is spent either way: it is no click.
+              if (this.app[GET_FLIP]()?.begun === touchPoint.begun) {
+                if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
+                else this.app.flipNext(corner);
+              }
+            }
           }
-          isSwipe = true;
-        }
-
-        this.touchPoint = null;
-      }
-
-      this.app.userStop(pos, isSwipe);
+        },
+        () => this.app.userStop(pos, isSwipe),
+      );
     } finally {
       this.endingPointerGesture = false;
     }

@@ -2,6 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
+import { nodeOf } from './dom';
+
 // `pinch-zoom` is listed alongside `pan-y` deliberately. `touch-action:pan-y`
 // alone tells the browser that vertical panning is the ONLY gesture it may
 // handle itself — which silently disables pinch-to-zoom over the whole book.
@@ -73,7 +75,7 @@ export const FLIPBOOK_CSS =
   // sighted keyboard user then focused a control they could not see. The
   // accessibility contract held either way (the controls stay in the a11y tree
   // and the tab order), but the visible affordance is the point of revealing
-  // them at all. This sheet is injected once per document.
+  // them at all. This sheet is injected once per root.
   '[data-flipbook-kb]:focus{outline:none}' +
   '[data-flipbook-kb]:focus-visible{outline:2px solid #2563eb;outline-offset:2px}' +
   '[data-flipbook-controls]:focus-within{position:static!important;width:auto!important;' +
@@ -86,11 +88,35 @@ export function ensureFlipbookStyles(): void {
   if (typeof document === 'undefined') {
     return;
   }
-  if (document.head.querySelector(`style[${STYLE_ATTR}]`)) {
+  ensureStylesFor(document);
+}
+
+/**
+ * Inject the stylesheet, once, where it applies to `node`: into the shadow root
+ * it is in, or else the head of its document.
+ */
+export function ensureStylesFor(node: Node): void {
+  // Past the host's own members: it may be a form with a field of that name.
+  const root = Node.prototype.getRootNode.call(node);
+  // Only a document has no `ownerDocument`.
+  const doc = root.ownerDocument ?? (root as Document);
+  // Not `instanceof ShadowRoot`: every iframe has a class of its own.
+  const shadow = root.nodeType === 11 && 'host' in root ? (root as ShadowRoot) : null;
+  // The document of a `<template>`'s content has no head.
+  const target = shadow ?? (doc.head as HTMLHeadElement | null) ?? document.head;
+
+  if (target.querySelector(`style[${STYLE_ATTR}]`)) {
     return;
   }
-  const style = document.createElement('style');
+  // Not `doc.createElement`: in an XML document that makes an element of no
+  // namespace, which styles nothing.
+  const style = target.ownerDocument.createElementNS('http://www.w3.org/1999/xhtml', 'style');
   style.setAttribute(STYLE_ATTR, '');
   style.textContent = FLIPBOOK_CSS;
-  document.head.appendChild(style);
+
+  // Ahead of the styles that are in a shadow root already: they are the host's, and
+  // win a tie, as they did when the host had to bring this sheet along itself.
+  let first: Node | null = shadow?.querySelector('style,link') ?? null;
+  while (first && nodeOf(first, 'parentNode') !== target) first = nodeOf(first, 'parentNode');
+  target.insertBefore(style, first);
 }

@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { GET_COLLECTION } from '../internal';
+import { GET_COLLECTION, LOAD_GENERATION } from '../internal';
 import { COMMIT_TURN, EMIT_STATE, EMIT_TURN_PROGRESS, SET_SPREAD_INDEX } from '../internal';
 import { foldSide, Orientation } from '../Render/Render';
 import type { PageFlip } from '../PageFlip';
@@ -15,6 +15,7 @@ import { PageDensity } from '../Page/Page';
 import { portraitCurlLocal } from '../geometry';
 import { effectiveFlippingTime } from '../reducedMotion';
 import { PageFlipError } from '../errors';
+import { finishAll } from '../Event/EventObject';
 import { FlipCorner, FlipDirection, FlippingState } from './enums';
 
 export { FlipCorner, FlipDirection, FlippingState } from './enums';
@@ -74,17 +75,8 @@ export class Flip {
    */
   private turnDirection: FlipDirection = FlipDirection.FORWARD;
 
-  /**
-   * Where an in-flight `flipToPage` intends to land, expressed as the spread
-   * index the one-step commit has to *step off from* (target ∓ 1).
-   *
-   * It lives here rather than in the collection because the collection's index
-   * is public: parking the phantom there for the whole animation is what let a
-   * second `flipToPage` read a spread the book was not on. `null` for every
-   * relative turn — `flipNext`, a drag, a click — which lands one spread over
-   * from wherever the book actually is.
-   */
-  private pendingTarget: number | null = null;
+  /** The requested leaf of this calculation, even if a listener releases it by hand. */
+  private pendingTarget: number | undefined;
 
   /**
    * Pages whose *drawing* density this turn overrode, so it can be put back.
@@ -108,8 +100,11 @@ export class Flip {
    * Called when the page folding (User drags page corner)
    *
    * @param globalPos - Touch Point Coordinates (relative window)
+   * @param press - Where the drag began. It alone decides which way the page
+   *   turns and by which corner: a fast finger can be over the other page, or in
+   *   the other half of this one, by the first move the browser reports.
    */
-  public fold(globalPos: Point): void {
+  public fold(globalPos: Point, press = globalPos): void {
     // V1. A fold the RENDERER is animating is machine-driven — a corner peel-in
     // or a snap-back — and never the reader's. A drag has no animation of its
     // own, so an animation running when a drag arrives is always somebody
@@ -131,9 +126,29 @@ export class Flip {
     // the leaf, dragged it back, and the book advanced anyway. Cancelling hands
     // the leaf over, and `stopMove()` then decides commit-or-return from where
     // the reader actually left it, which is what it does for every other drag.
-    if (this.render.isAnimating()) {
+    //
+    // A PARKED hover peel has no animation, and is somebody else's fold all the
+    // same: a mouse left on a corner while a finger drags elsewhere gave that
+    // drag its own direction. It is the reader's only if they pressed on it,
+    // and then it goes on from where it is, without a jump.
+    const peeled = this.state === FlippingState.FOLD_CORNER;
+    // A press in the margin beside the leaf, dragged onto it, takes the edge it
+    // came in over. Dragged away from it, it pulls the leaf along.
+    const rect = this.getBoundsRect();
+    const edge = rect.left + this.getVisibleLeft(rect) + 1;
+    const from = { x: globalPos.x > press.x ? Math.max(press.x, edge) : press.x, y: press.y };
+    const own = this.foldAt(from);
+    if (
+      this.render.isAnimating() ||
+      (peeled && (own.direction !== this.turnDirection || own.corner !== this.calc?.getCorner()))
+    ) {
+      const outgoing = this.turnGeneration;
       this.render.cancelAnimation();
-      this.reset();
+      if (this.turnGeneration === outgoing) this.reset();
+      // Removing the copy, and the classes `reset()` writes, can run a page's own
+      // code. If it began a turn, loaded pages or destroyed the book, the book is
+      // no longer this drag's.
+      if (this.turnGeneration !== outgoing) return;
     }
 
     // I1. The state is entered only once `start()` has agreed to the turn.
@@ -145,18 +160,19 @@ export class Flip {
     // READ/FOLD_CORNER guard then failed forever (corner hover dead), and
     // `UI.onPointerMove`'s `!== READ` test stayed true, so every touchmove
     // called `preventDefault()` and mobile scrolling over the book stopped.
-    if (this.calc === null && !this.start(globalPos)) {
+    if (this.calc === null && !this.start(from) && !this.startElsewhere(globalPos, press)) {
       // The refused direction may have interrupted a running turn above.
       // `reset()` clears its calculation but does not change FLIPPING, and a
       // recognized swipe releases through userStop(..., true), which skips
       // stopMove(). Hand the state back here, including for that release path.
-      this.setState(FlippingState.READ);
+      // A turn a page began meanwhile has its own.
+      if ((this.calc as FlipCalculation | null) === null) this.setState(FlippingState.READ);
       return;
     }
 
     const generation = this.turnGeneration;
 
-    this.setState(FlippingState.USER_FOLD);
+    this.enter(FlippingState.USER_FOLD);
     if (this.turnGeneration !== generation) return;
     this.installFlippingPages();
 
@@ -177,6 +193,21 @@ export class Flip {
   }
 
   /**
+   * The second try of a drag whose press asked for a turn the book does not have.
+   *
+   * Portrait shows one leaf, and it is the leaf of both directions: on the first
+   * page, a press on its left part and a pull to the left is the turn forward, as
+   * soon as the finger is where that turn begins. In landscape the other direction
+   * is another page, not the one that was pressed.
+   */
+  private startElsewhere(globalPos: Point, press: Point): boolean {
+    return (
+      this.render.getOrientation() === Orientation.PORTRAIT &&
+      this.start({ x: globalPos.x, y: press.y })
+    );
+  }
+
+  /**
    * Page turning with animation
    *
    * @param globalPos - Touch Point Coordinates (relative window)
@@ -190,17 +221,14 @@ export class Flip {
   }
 
   /**
-   * The one turn-starting path. `target` is the absolute spread destination for
-   * `flipToPage` and `null` for every relative turn.
-   *
-   * The order here is load-bearing: an already-running animation is finished
-   * *before* `pendingTarget` is overwritten, so the outgoing turn commits its
-   * own destination rather than the incoming one.
+   * Borrow the phantom spread during setup only. Keep the actual destination
+   * with the calculation until commit or reset, including on a nested release.
    */
   private runFlip(
     globalPos: Point,
     direction: FlipDirection | undefined,
-    target: number | null,
+    phantom: number | null,
+    target?: number,
   ): boolean {
     // the flipping process is already running
     if (!this.finishOutgoingTurn()) {
@@ -208,60 +236,32 @@ export class Flip {
       return false;
     }
 
-    // THE PHANTOM SPREAD IS INSTALLED FOR `start()` AND FOR NOTHING ELSE.
-    //
-    // It exists so `getBottomPage` — and, in landscape, `getFlippingPage` —
-    // pick the DESTINATION leaves rather than the neighbouring ones, which is
-    // a fact only `start()` needs. The portrait mover is deliberately NOT
-    // taken under it: `installFlippingPages` copies it after the announcement,
-    // from the spread the book is really on, so the leaf on screen curls away
-    // to reveal the destination. (Taken under the phantom, the first frame
-    // jumped to the face of the leaf BEFORE the destination.) It used to be
-    // installed by `flipToPage` around this whole call,
-    // which meant it was still installed when `setState(FLIPPING)` below
-    // dispatched to consumer code — so a turn started from that listener chose
-    // its own flipping and bottom pages from a spread the book was not on, and
-    // with `flippingTime: 0` committed off it. Measured: `flip(5)` whose
-    // `changeState` listener called `flipNext()` left
-    // `getCurrentPageIndex() === 5` and `getCurrentSpreadIndex() === 0` — two
-    // public getters contradicting each other.
-    //
-    // `finally`, so a throw out of `start()` cannot strand it either.
-    const collection = this.app[GET_COLLECTION]();
-    const restoreSpread = target === null ? null : collection.getCurrentSpreadIndex();
-
     // A fold with no animation of its own survives `finishOutgoingTurn`: a
     // drag the finger is still on, or a parked hover peel. `start()` opens
     // with `reset()`, so it is discarded whether or not the new turn starts.
     const droppingFold = this.calc !== null;
+    const outgoing = this.turnGeneration;
 
-    let started: boolean;
-    try {
-      if (target !== null) collection[SET_SPREAD_INDEX](target);
-      started = this.start(globalPos, direction);
-    } finally {
-      if (restoreSpread !== null) collection[SET_SPREAD_INDEX](restoreSpread);
-    }
-
-    if (!started) {
+    if (!this.start(globalPos, direction, phantom)) {
       // A refused turn has thrown that fold away, so it has to be torn down
       // here: the renderer still held its mover (for portrait, the clone) and
       // kept drawing it, and nothing handed the state back. Measured: a fast
       // drag that re-grabbed a turn mid-flight released as a swipe toward a
       // boundary; `flipPrev` at page 0 was refused and the book stayed in
       // `user_fold` with `calc: null` and a frozen clone on screen.
-      if (droppingFold) {
+      //
+      // Unless a page's own code has begun or ended a turn meanwhile, here or
+      // while the copy is removed: then it is not this call's to tear down.
+      if (droppingFold && this.turnGeneration === outgoing) {
+        // Over, also for a call that is still making the copy for it.
+        const dropped = (this.turnGeneration += 1);
         this.render.cancelAnimation();
-        this.setState(FlippingState.READ);
+        if (this.turnGeneration === dropped) this.setState(FlippingState.READ);
       }
       return false;
     }
 
-    // AFTER `start()`, because `start()` opens with `reset()` and `reset()` now
-    // drops the target. Setting it first — as this did — meant the turn's own
-    // setup wiped it on the way past.
     this.pendingTarget = target;
-
     const calc = this.calc;
     if (calc === null) return false;
 
@@ -271,7 +271,7 @@ export class Flip {
 
     const rect = this.getBoundsRect();
 
-    this.setState(FlippingState.FLIPPING);
+    this.enter(FlippingState.FLIPPING);
 
     // AN4. `setState` dispatches `changeState` SYNCHRONOUSLY, and this one lands
     // in the worst possible window: `start()` has installed a calculation but
@@ -293,11 +293,13 @@ export class Flip {
     // AN1's guard cannot cover this: it runs before `start()`, and the window
     // opens after. This is the same rule applied at the only other point in a
     // turn's setup where the engine calls out to consumer code.
+    //
+    // And so does making the fold copy, for a page with code of its own.
+    if (this.turnGeneration === generation) this.installFlippingPages();
     if (this.turnGeneration !== generation) {
       this.refusal = 'superseded';
       return false;
     }
-    this.installFlippingPages();
 
     const corner = calc.getCorner() === FlipCorner.BOTTOM ? 'bottom' : 'top';
     // SAME local curl for forward and back. BACK looks right on screen
@@ -372,21 +374,31 @@ export class Flip {
    * @param {FlipDirection} forcedDirection - Direction for programmatic turns.
    *   User-originated points must omit it so `rtl` hit-testing applies.
    *
+   * @param {number | null} phantom - Spread to choose the pages from, for an
+   *   absolute turn; the current one otherwise.
+   *
    * @returns {boolean} True if flipping is possible, false otherwise
    */
-  public start(globalPos: Point, forcedDirection?: FlipDirection): boolean {
+  public start(
+    globalPos: Point,
+    forcedDirection?: FlipDirection,
+    phantom: number | null = null,
+  ): boolean {
+    const outgoing = this.turnGeneration;
+    const load = this.app[LOAD_GENERATION];
     this.reset();
+    // That wrote classes, which can run a page's own code. What it began, loaded
+    // or destroyed came later than this.
+    if (this.turnGeneration !== outgoing || this.app[LOAD_GENERATION] !== load) {
+      this.refusal = 'superseded';
+      return false;
+    }
 
-    const bookPos = this.render.convertToBook(globalPos);
     const rect = this.getBoundsRect();
 
-    // Find the direction of flipping
-    const direction = forcedDirection ?? this.getDirectionByPoint(bookPos);
-
-    // Find the active corner
-    const flipCorner = bookPos.y >= rect.height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
-
-    if (!this.checkDirection(direction)) return false;
+    // Find the direction of flipping and the active corner
+    const own = this.foldAt(globalPos);
+    const direction = forcedDirection ?? own.direction;
 
     // Setup failures are not caught here. The engine's own typed failures
     // (`PageFlipError` — a boundary, a bad spread) are reported by
@@ -404,12 +416,42 @@ export class Flip {
     //
     // Landscape density still needs the real neighbour pair now: that path
     // never clones, so resolving it here does not insert a node.
-    this.bottomPage = this.app[GET_COLLECTION]().getBottomPage(direction);
-    if (this.render.getOrientation() === Orientation.LANDSCAPE) {
-      this.flippingPage = this.app[GET_COLLECTION]().getFlippingPage(direction);
-      this.applyLandscapeDensity(direction, this.flippingPage);
-    } else {
-      this.flippingPage = null;
+    //
+    // THE PHANTOM SPREAD IS INSTALLED TO CHOOSE THE PAGES AND FOR NOTHING ELSE.
+    //
+    // It exists so `getBottomPage` — and, in landscape, `getFlippingPage` —
+    // pick the DESTINATION leaves rather than the neighbouring ones, which is
+    // a fact only this choice needs. The portrait mover is deliberately NOT
+    // taken under it: `installFlippingPages` copies it after the announcement,
+    // from the spread the book is really on, so the leaf on screen curls away
+    // to reveal the destination. (Taken under the phantom, the first frame
+    // jumped to the face of the leaf BEFORE the destination.) It used to be
+    // installed by `flipToPage` around the whole turn,
+    // which meant it was still installed when `setState(FLIPPING)`
+    // dispatched to consumer code — so a turn started from that listener chose
+    // its own flipping and bottom pages from a spread the book was not on, and
+    // with `flippingTime: 0` committed off it. Measured: `flip(5)` whose
+    // `changeState` listener called `flipNext()` left
+    // `getCurrentPageIndex() === 5` and `getCurrentSpreadIndex() === 0` — two
+    // public getters contradicting each other.
+    //
+    // So it ends before `applyLandscapeDensity` too: the classes that writes can
+    // run a page's own code, which may turn the book or take the collection away.
+    // `finally`, so a throw cannot strand it either.
+    const collection = this.app[GET_COLLECTION]();
+    const current = collection.getCurrentSpreadIndex();
+    try {
+      if (phantom !== null) collection[SET_SPREAD_INDEX](phantom);
+      if (!this.checkDirection(direction)) return false;
+
+      this.bottomPage = collection.getBottomPage(direction);
+      if (this.render.getOrientation() === Orientation.LANDSCAPE) {
+        this.flippingPage = collection.getFlippingPage(direction);
+      } else {
+        this.flippingPage = null;
+      }
+    } finally {
+      if (phantom !== null) collection[SET_SPREAD_INDEX](current);
     }
 
     // `direction` is semantic from here down to `setDirection`, which is the
@@ -422,16 +464,21 @@ export class Flip {
     // ...and the calculation is geometry, so it takes the mirrored side. This
     // is what stops the RTL mirror from being applied a second time inside
     // `convertToPage`, which derives local x FROM the direction it is given.
-    this.calc = new FlipCalculation(
+    const calc = new FlipCalculation(
       foldSide(direction, this.app.getSettings().readingDirection === 'rtl'),
-      flipCorner,
+      own.corner,
       rect.pageWidth,
       rect.height,
     );
+    this.calc = calc;
     this.turnGeneration += 1;
     this.begun += 1;
 
-    return true;
+    // Last: the class it writes can run the page's own code, and that may end
+    // this turn, but only one that has begun.
+    if (this.flippingPage) this.applyLandscapeDensity(direction, this.flippingPage);
+    if (this.calc !== calc) this.refusal = 'superseded';
+    return this.calc === calc;
   }
 
   /**
@@ -444,8 +491,16 @@ export class Flip {
   private installFlippingPages(): void {
     if (this.flippingPage !== null) return;
     if (this.calc === null) return;
+    const generation = this.turnGeneration;
     try {
       const mover = this.app[GET_COLLECTION]().getFlippingPage(this.turnDirection);
+
+      // Making the copy can run the page's own code, and that may end this turn.
+      if (this.turnGeneration !== generation) {
+        // Unless the newer turn moves the same copy, or has one of its own by now.
+        if (mover !== (this.flippingPage as Page | null)) mover.dropCopy();
+        return;
+      }
 
       // A hard leaf cannot be copied, so a BACK turn off one moves the leaf that
       // lands instead. That is the destination, `bottomPage`; the collection can
@@ -487,9 +542,13 @@ export class Flip {
     // stop re-marking on every later turn.
     if (neighbour === null || flippingPage.getDensity() === neighbour.getDensity()) return;
 
+    const { calc } = this;
     for (const page of [flippingPage, neighbour]) {
-      page.setDrawingDensity(PageDensity.HARD);
+      // Recorded first: the class this writes can run the page's own code. If that
+      // ends the turn, `reset()` has to find the page here.
       this.densityOverrides.push(page);
+      page.setDrawingDensity(PageDensity.HARD);
+      if (this.calc !== calc) return;
     }
   }
 
@@ -527,8 +586,11 @@ export class Flip {
 
       this.render.setPageRect(calc.getRect());
 
+      // Either can run the page's own code, and that may end this turn.
       this.render.setBottomPage(bottomPage);
+      if (this.calc !== calc) return;
       this.render.setFlippingPage(flippingPage);
+      if (this.calc !== calc) return;
 
       const shadowStart = calc.getShadowStartPoint();
 
@@ -590,7 +652,9 @@ export class Flip {
    * in "`page` without `onPageChange` is a genuinely locked book".
    */
   public flipToPage(page: number, corner: FlipCorner): boolean {
+    const load = this.app[LOAD_GENERATION];
     const collection = this.app[GET_COLLECTION]();
+    const exists = collection.getSpreadIndexByPage(page) !== null;
 
     // Finish any turn already in flight *before* reading the index. Policy:
     // finish-then-restart. A second `flipToPage` used to read the phantom index
@@ -610,12 +674,16 @@ export class Flip {
     // phantom index below is computed against a spread the nested turn has
     // already left, `runFlip` refuses, and the caller gets a spurious
     // `FLIP_SETUP` throw for a book that is working correctly.
-    if (!this.finishOutgoingTurn()) return false;
+    //
+    // The same if it let other pages be loaded: `page` was one of the old ones. If it
+    // was not even that, no turn overtook it: it is an error, whatever happened.
+    const overtaken = !this.finishOutgoingTurn() || this.app[LOAD_GENERATION] !== load;
+    if (exists && overtaken) return false;
 
     const current = collection.getCurrentSpreadIndex();
     const next = collection.getSpreadIndexByPage(page);
 
-    if (next == null) {
+    if (!exists || next == null) {
       throw new PageFlipError(
         `Cannot flip to page ${page}: page is not in any spread`,
         'PAGE_NOT_IN_SPREAD',
@@ -659,33 +727,10 @@ export class Flip {
     const dir = next > current ? FlipDirection.FORWARD : FlipDirection.BACK;
     const phantom = dir === FlipDirection.FORWARD ? next - 1 : next + 1;
 
-    // The phantom's whole lifetime is inside `runFlip` now — installed across
-    // `start()`, restored before anything can observe it, re-installed for the
-    // instant of the commit. This method used to install it here and unpick the
-    // restore afterwards by inspecting `pendingTarget`, which could not tell
-    // "the turn never started" from "an instant turn already landed" once a
-    // nested turn was in the mix, and left the two spread getters disagreeing.
+    // The phantom selects the destination leaves. Commit the requested page,
+    // including when it was the second leaf and the spread splits mid-commit.
+    const started = this.runFlip(this.cornerPoint(corner), dir, phantom, page);
 
-    // The collection's spread index is borrowed for the duration of `start()`
-    // only: `getFlippingPage` / `getBottomPage` read it, and pointing it one
-    // spread short of the target is what makes the *destination* pages animate
-    // in rather than the neighbouring ones. It is put back before this call
-    // returns and re-installed for the instant the commit needs it, so no
-    // caller ever observes the phantom — that is what made
-    // `getCurrentPageIndex()` and `getCurrentSpreadIndex()` disagree mid-turn,
-    // and what made the *next* `flipToPage` compute its direction from it.
-    let started = false;
-    try {
-      started = this.runFlip(this.cornerPoint(corner), dir, phantom);
-    } catch (err: unknown) {
-      this.pendingTarget = null;
-      throw err;
-    }
-
-    // Read-and-clear HERE, because this path does not go through
-    // `PageFlip.requestTurn` — `PageFlip.flip` calls this method directly. A
-    // `superseded` left standing would attach itself to some unrelated later
-    // refusal and report "a newer turn is running" for a book at its boundary.
     // Read-and-clear HERE, because this path does not go through
     // `PageFlip.requestTurn` — `PageFlip.flip` calls this method directly. A
     // `superseded` left standing would attach itself to some unrelated later
@@ -799,7 +844,7 @@ export class Flip {
 
         const generation = this.turnGeneration;
 
-        this.setState(FlippingState.FOLD_CORNER);
+        this.enter(FlippingState.FOLD_CORNER);
         if (this.turnGeneration !== generation) return;
         this.installFlippingPages();
 
@@ -928,15 +973,14 @@ export class Flip {
     // and that turn restamps `this.turnDirection`. The commit below belongs to
     // *this* turn.
     const turnDirection = this.turnDirection;
+    const spreads = this.app[GET_COLLECTION]().getSpreadCount();
 
     const onEnd = (): void => {
       // callback function
       if (!this.calc) return;
 
-      // Read-and-clear: the intent belongs to *this* turn, whether or not it
-      // ends up committing one.
       const target = this.pendingTarget;
-      this.pendingTarget = null;
+      this.pendingTarget = undefined;
 
       // A settling turn (commit or snap-back) drops its portrait copy FIRST,
       // before `flip` and `read` hand control to consumer code. After `flip`,
@@ -945,62 +989,74 @@ export class Flip {
       // land before the next paint, so nothing flashes. A parked hover peel
       // (`needReset: false`) keeps its copy.
       if (needReset) this.flippingPage?.getCopyOwner()?.hideTemporaryCopy();
-
-      if (isTurned) {
-        // A `flipToPage` re-installs its phantom index for exactly this
-        // instant, so the one-step commit below steps off it and lands on the
-        // requested spread. Between `start()` and here the collection reported
-        // the truth.
-        if (target !== null) this.app[GET_COLLECTION]()[SET_SPREAD_INDEX](target);
-
-        // The SEMANTIC direction, not `calc.getDirection()` — that one is the
-        // geometric side and is inverted under `direction: 'rtl'`.
-        //
-        // Through the COMMIT seam, not the public methods: the publics settle
-        // and carry the instant-jump barrier (B5), and this call is the very
-        // commit a settle runs — routed publicly it would refuse itself.
-        this.app[COMMIT_TURN](turnDirection === FlipDirection.BACK ? 'prev' : 'next');
-      }
-
-      // `turnToNextPage()` above emits `flip` SYNCHRONOUSLY, and a listener is
-      // entitled to start the next turn from it (auto-advance, a controlled
-      // `page` prop, a consumer calling `flipNext()` from `onFlip`). If it did,
-      // `start()` has already installed a new calc, a new flipping page and a
-      // new animation — and tearing down here would strip all of it, leaving a
-      // running animation with no calculation that can never commit.
-      //
-      // `Render.finishAnimation` was fixed to preserve the new ANIMATION; this
-      // is the other half, and without it that fix does nothing on the path
-      // that actually occurs in production.
+      // Removing it can run the page's own code, and that may end this turn.
       if (this.turnGeneration !== generation) return;
 
-      if (needReset) {
-        // Z4: the fold rect goes with the turn, as on the cancel path (RD2).
-        // Its readers are shadow-guarded, so this is hygiene, not a visual fix:
-        // one turn's fold geometry no longer outlives it.
-        this.render.setPageRect(null);
-        this.render.setBottomPage(null);
-        this.render.setFlippingPage(null);
-        this.render.clearShadow();
+      const commit = (): void => {
+        // A resize and `clear()` end the turn: its step is one in a spread table that
+        // is gone. But a page can ask for another before they get that far, which
+        // finishes this one here.
+        if (isTurned && this.app[GET_COLLECTION]().getSpreadCount() === spreads) {
+          if (target !== undefined) {
+            this.app[GET_COLLECTION]().show(target);
+            return;
+          }
 
-        // CLEANUP FIRST, ANNOUNCEMENT SECOND — the same ordering family as I1
-        // and I9, and the last place it was still backwards.
+          // The SEMANTIC direction, not `calc.getDirection()` — that one is the
+          // geometric side and is inverted under `direction: 'rtl'`.
+          //
+          // Through the COMMIT seam, not the public methods: the publics settle
+          // and carry the instant-jump barrier (B5), and this call is the very
+          // commit a settle runs — routed publicly it would refuse itself.
+          this.app[COMMIT_TURN](turnDirection === FlipDirection.BACK ? 'prev' : 'next');
+        }
+      };
+
+      const comeToRest = (): void => {
+        // `turnToNextPage()` above emits `flip` SYNCHRONOUSLY, and a listener is
+        // entitled to start the next turn from it (auto-advance, a controlled
+        // `page` prop, a consumer calling `flipNext()` from `onFlip`). If it did,
+        // `start()` has already installed a new calc, a new flipping page and a
+        // new animation — and tearing down here would strip all of it, leaving a
+        // running animation with no calculation that can never commit.
         //
-        // `setState` emits `changeState` synchronously, so a `read` listener
-        // that starts a turn (the natural place to chain one — the book has
-        // just come to rest) had `start()` install a fresh `calc`, flipping
-        // page and animation, and then `reset()` on the next line destroyed all
-        // of it. Measured: the nested `flipNext()` returned `true` with a live
-        // calculation, and by the time the listener returned the state was
-        // READ, `calc` was null and the page had not moved — a turn that
-        // reported success and never happened.
-        //
-        // Nothing is lost by reordering. `reset()` touches only this turn's
-        // own state, and once READ is announced this turn is finished, so
-        // anything the listener installs is by definition not ours to clear.
-        this.reset();
-        this.setState(FlippingState.READ);
-      }
+        // `Render.finishAnimation` was fixed to preserve the new ANIMATION; this
+        // is the other half, and without it that fix does nothing on the path
+        // that actually occurs in production.
+        if (this.turnGeneration !== generation) return;
+
+        if (needReset) {
+          // Z4: the fold rect goes with the turn, as on the cancel path (RD2).
+          // Its readers are shadow-guarded, so this is hygiene, not a visual fix:
+          // one turn's fold geometry no longer outlives it.
+          this.render.setPageRect(null);
+          this.render.setBottomPage(null);
+          this.render.setFlippingPage(null);
+          this.render.clearShadow();
+
+          // CLEANUP FIRST, ANNOUNCEMENT SECOND — the same ordering family as I1
+          // and I9, and the last place it was still backwards.
+          //
+          // `setState` emits `changeState` synchronously, so a `read` listener
+          // that starts a turn (the natural place to chain one — the book has
+          // just come to rest) had `start()` install a fresh `calc`, flipping
+          // page and animation, and then `reset()` on the next line destroyed all
+          // of it. Measured: the nested `flipNext()` returned `true` with a live
+          // calculation, and by the time the listener returned the state was
+          // READ, `calc` was null and the page had not moved — a turn that
+          // reported success and never happened.
+          //
+          // Nothing is lost by reordering. `reset()` touches only this turn's
+          // own state, and once READ is announced this turn is finished, so
+          // anything the listener installs is by definition not ours to clear.
+          this.reset();
+          // That writes classes, and a page can start the next turn from one.
+          if (this.turnGeneration === generation) this.setState(FlippingState.READ);
+        }
+      };
+
+      // An error from a `flip` listener must not leave the book mid-turn.
+      finishAll(commit, comeToRest);
     };
 
     // Instant path runs the final frame action synchronously inside
@@ -1024,6 +1080,11 @@ export class Flip {
     return this.calc;
   }
 
+  /** The page that turns, or its copy. `null` while the book is at rest. */
+  public getMover(): Page | null {
+    return this.flippingPage;
+  }
+
   /**
    * Get current flipping state
    */
@@ -1040,6 +1101,29 @@ export class Flip {
       // `changeState('read')` handler saw `fold_corner`.
       this.state = newState;
       this.app[EMIT_STATE](newState);
+    }
+  }
+
+  /**
+   * Announce the state of a fold that `start()` has just set up. If a listener
+   * throws, the fold is dropped: it has no mover and no animation yet, and left
+   * like that the book never came to rest, or turned when a hover ended.
+   */
+  private enter(newState: FlippingState): void {
+    const generation = this.turnGeneration;
+    try {
+      this.setState(newState);
+    } catch (error: unknown) {
+      finishAll(
+        () => {
+          throw error;
+        },
+        () => {
+          if (this.turnGeneration !== generation) return;
+          this.render.cancelAnimation();
+          if (this.turnGeneration === generation) this.abandon();
+        },
+      );
     }
   }
 
@@ -1096,6 +1180,16 @@ export class Flip {
     }
 
     return direction;
+  }
+
+  /** The turn a fold begun at this point makes: which way, and by which corner. */
+  private foldAt(globalPos: Point): { direction: FlipDirection; corner: FlipCorner } {
+    const bookPos = this.render.convertToBook(globalPos);
+
+    return {
+      direction: this.getDirectionByPoint(bookPos),
+      corner: bookPos.y >= this.getBoundsRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP,
+    };
   }
 
   /**
@@ -1155,21 +1249,19 @@ export class Flip {
     this.calc = null;
     this.flippingPage = null;
     this.bottomPage = null;
-
-    // The absolute destination belongs to the TURN, so anything that destroys
-    // the turn destroys it too. It used to survive: `fold()`'s V1 cancellation
-    // reset the calculation and left `pendingTarget` behind, so the reader who
-    // grabbed a `flip(5)` mid-flight and dragged the leaf across the spine had
-    // their own one-step turn consume the stale target and land on page 5.
-    // Their drag, someone else's destination.
-    this.pendingTarget = null;
+    this.pendingTarget = undefined;
 
     this.suppressProgress = false;
 
     // Put back every drawing density this turn overrode. `getDensity()` is the
     // density the page was created with, so this restores rather than freezes.
-    for (const page of this.densityOverrides) page.setDrawingDensity(page.getDensity());
+    const { densityOverrides } = this;
     this.densityOverrides = [];
+    for (const page of densityOverrides) {
+      // Unless a turn that a page began just now, from the class written here, has
+      // overridden it again.
+      if (!this.densityOverrides.includes(page)) page.setDrawingDensity(page.getDensity());
+    }
   }
 
   /**
@@ -1198,10 +1290,11 @@ export class Flip {
     // longer yours", whether it was replaced or destroyed.
     this.turnGeneration += 1;
 
-    // The destination goes with the turn: the pages it referred to are the ones
-    // being replaced.
-    this.pendingTarget = null;
+    const generation = this.turnGeneration;
     this.reset();
+    // That wrote classes, which can run a page's own code. A turn begun there is
+    // under way: this is not its end.
+    if (this.turnGeneration !== generation) return;
     this.setState(FlippingState.READ);
   }
 

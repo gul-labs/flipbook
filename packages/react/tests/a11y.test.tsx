@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { createRef } from 'react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createRef, StrictMode, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { act, cleanup, render, waitFor, fireEvent } from '@testing-library/react';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { FlipBookHandle } from '@gullabs/react-flipbook';
@@ -199,6 +200,171 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
     });
     expect(document.activeElement).toBe(root);
     expect(document.activeElement).not.toBe(document.body);
+  });
+
+  test.each([
+    { from: 'a', name: 'moves off the page that leaves', stays: false },
+    { from: 'b', name: 'stays on the page that arrives', stays: true },
+  ])('when the browser was first to take it, focus $name', async ({ from, stays }) => {
+    // A browser blurs a hidden page at the end of the frame that hides it, and
+    // the effect React runs afterwards finds the focus on nothing.
+    blockSize = PORTRAIT_BLOCK;
+    const ref = createRef<FlipBookHandle>();
+    const { container, getByTestId } = render(
+      <HTMLFlipBook width={200} height={300} flippingTime={0} ref={ref}>
+        {['a', 'b', 'c'].map((label) => (
+          <div key={label}>
+            <button type="button" data-testid={label}>
+              {label}
+            </button>
+          </div>
+        ))}
+      </HTMLFlipBook>,
+    );
+    getByTestId(from).focus();
+    await act(async () => {
+      ref.current!.flipNext();
+      await Promise.resolve();
+      // `act` holds React back until this returns.
+      expect(document.activeElement).toBe(getByTestId(from));
+      if (!stays) getByTestId(from).blur();
+    });
+    expect(document.activeElement).toBe(stays ? getByTestId(from) : bookRoot(container));
+  });
+
+  describe('a turn that is not the last word', () => {
+    const open = (
+      onPageChange: (page: number, book: FlipBookHandle) => void,
+      onBlur: (book: FlipBookHandle) => void,
+    ) => {
+      blockSize = PORTRAIT_BLOCK;
+      const ref = createRef<FlipBookHandle>();
+      const Field = ({ label }: { label: string }) => {
+        const [shown, setShown] = useState(true);
+        if (label === 'a') dropFirst = () => setShown(false);
+        return shown ? <input data-testid={label} onBlur={() => onBlur(ref.current!)} /> : null;
+      };
+      const { container, getByTestId } = render(
+        <HTMLFlipBook
+          width={200}
+          height={300}
+          flippingTime={0}
+          ref={ref}
+          onPageChange={({ page }) => onPageChange(page, ref.current!)}
+        >
+          {['a', 'b', 'c', 'd', 'e'].map((label) => (
+            <div key={label}>
+              <Field label={label} />
+            </div>
+          ))}
+        </HTMLFlipBook>,
+      );
+      const input = getByTestId('a');
+      act(() => input.focus());
+      return { book: ref.current!, root: bookRoot(container), input };
+    };
+    let dropFirst = (): void => {};
+    const inOneTask = (work: () => void) =>
+      act(async () => {
+        work();
+        await Promise.resolve();
+      });
+
+    test('refused by the consumer, it leaves the focus in the form', async () => {
+      const onBlur = vi.fn();
+      const { book, input } = open((page, handle) => {
+        if (page !== 0) handle.turnToPage(0);
+      }, onBlur);
+      await inOneTask(() => book.flipNext());
+      expect(book.pageFlip()!.getCurrentPageIndex()).toBe(0);
+      expect(document.activeElement).toBe(input);
+      expect(onBlur).not.toHaveBeenCalled();
+    });
+
+    test('there and back in one task, it leaves the focus where it was', async () => {
+      const onBlur = vi.fn();
+      const { book, input } = open(() => {}, onBlur);
+      await inOneTask(() => {
+        book.turnToPage(4);
+        book.turnToPage(0);
+      });
+      expect(document.activeElement).toBe(input);
+      expect(onBlur).not.toHaveBeenCalled();
+    });
+
+    test('it is reported before a `blur` listener destroys the book', async () => {
+      const seen: number[] = [];
+      const { book } = open(
+        (page) => seen.push(page),
+        (handle) => handle.destroy(),
+      );
+      await inOneTask(() => book.flipNext());
+      expect(seen).toEqual([1]);
+    });
+
+    test('a control unmounted as it is reported does not take the focus along', async () => {
+      const { book, root, input } = open(
+        () => flushSync(dropFirst),
+        () => {},
+      );
+      await inOneTask(() => book.flipNext());
+      expect(input.isConnected).toBe(false);
+      expect(document.activeElement).toBe(root);
+    });
+  });
+
+  // Moving the focus calls the page's `blur` listeners, and one of them may turn
+  // the book: after the turn that caused it, and with the last word.
+  describe.each([{ strict: false }, { strict: true }])('StrictMode: $strict', ({ strict }) => {
+    test.each([
+      { name: 'flipNext()', turn: (book: FlipBookHandle) => book.flipNext() },
+      { name: 'turnToPage(1)', turn: (book: FlipBookHandle) => book.turnToPage(1) },
+    ])('a turn made as $name takes the focus away wins', async ({ turn }) => {
+      blockSize = PORTRAIT_BLOCK;
+      const ref = createRef<FlipBookHandle>();
+      const seen: Array<number | boolean> = [];
+      function Follows() {
+        const [page, setPage] = useState(0);
+        return (
+          <HTMLFlipBook
+            width={200}
+            height={300}
+            flippingTime={0}
+            ref={ref}
+            page={page}
+            onPageChange={(book) => {
+              seen.push(book.page);
+              setPage(book.page);
+            }}
+          >
+            {Array.from({ length: 6 }, (_, n) => (
+              <div key={n}>
+                <input
+                  data-testid={`input-${n}`}
+                  onBlur={() => seen.push(ref.current!.turnToPage(3))}
+                />
+              </div>
+            ))}
+          </HTMLFlipBook>
+        );
+      }
+      const { getByTestId } = render(
+        strict ? (
+          <StrictMode>
+            <Follows />
+          </StrictMode>
+        ) : (
+          <Follows />
+        ),
+      );
+      act(() => getByTestId('input-0').focus());
+      await act(async () => {
+        turn(ref.current!);
+        await Promise.resolve();
+      });
+      expect(seen).toEqual([1, 3, true]);
+      expect(ref.current!.pageFlip()!.getCurrentPageIndex()).toBe(3);
+    });
   });
 
   test('landscape: leaving a two-leaf spread rescues focus from either leaf', async () => {
@@ -439,4 +605,43 @@ describe('book-owned controls share navigation shortcuts', () => {
     expect(fireEvent.keyDown(button, { key: 'ArrowRight' })).toBe(true);
     expect(ref.current?.pageFlip()?.getCurrentPageIndex()).toBe(0);
   });
+});
+
+test('pages the engine was made to let go of are not left inert', () => {
+  const ref = createRef<FlipBookHandle>();
+  const { getByTestId } = render(
+    <HTMLFlipBook width={200} height={300} ref={ref}>
+      {pages('a', 'b', 'c', 'd', 'e')}
+    </HTMLFlipBook>,
+  );
+  const last = getByTestId('page-e');
+  expect(last.hasAttribute('inert')).toBe(true);
+  act(() => ref.current!.pageFlip()!.clear());
+  expect(last.hasAttribute('inert')).toBe(false);
+});
+
+test('a hidden page that loses `inert` gets it back on the next render', () => {
+  const ui = (hidden: boolean) => (
+    <HTMLFlipBook width={200} height={300}>
+      {pages('a', 'b', 'c', 'd')}
+      <div data-testid="own" inert={hidden}>
+        e
+      </div>
+    </HTMLFlipBook>
+  );
+  const { getByTestId, rerender } = render(ui(true));
+  rerender(ui(false));
+  expect(getByTestId('own').hasAttribute('inert')).toBe(true);
+});
+
+test('an unmounted book leaves no page of the consumer inert', () => {
+  const { getByTestId, unmount } = render(
+    <HTMLFlipBook width={200} height={300}>
+      {pages('a', 'b', 'c', 'd', 'e')}
+    </HTMLFlipBook>,
+  );
+  const last = getByTestId('page-e');
+  expect(last.hasAttribute('inert')).toBe(true);
+  unmount();
+  expect(last.hasAttribute('inert')).toBe(false);
 });

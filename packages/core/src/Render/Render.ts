@@ -3,16 +3,23 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import { at } from '../arrayAccess';
-import { GET_UI, GET_COLLECTION, ADOPT_ORIENTATION, INVALIDATE_FOLD_GEOMETRY } from '../internal';
+import {
+  GET_UI,
+  GET_COLLECTION,
+  ADOPT_ORIENTATION,
+  INVALIDATE_FOLD_GEOMETRY,
+  REPLACING_PAGES,
+} from '../internal';
 import type { PageFlip } from '../PageFlip';
 import type { Point, PageRect, RectPoints } from '../BasicTypes';
+import { finishAll } from '../Event/EventObject';
 import { FlipDirection } from '../Flip/Flip';
 import type { Page } from '../Page/Page';
 import { PageDensity, PageOrientation } from '../Page/Page';
 import type { FlipSetting } from '../Settings';
 import { SizeMode } from '../Settings';
 import { convertPageToGlobal, foldPolygon } from '../geometry';
-import { engineDiv, removeClass } from '../dom';
+import { engineDiv, isBlock, nodeOf, removeClass } from '../dom';
 import { PageFlipError } from '../errors';
 import { shouldDrawBottomPage } from './bottomPage';
 
@@ -153,7 +160,7 @@ export class Render {
    * so a sweep still works after `PageFlip.clear()` destroys the collection
    * (that path empties the collection BEFORE `releasePages` → `cancelAnimation`).
    */
-  private lastShown: Set<Page> = new Set();
+  private readonly lastShown: Set<Page> = new Set();
 
   /**
    * The **geometric side** the current fold lives on, not the semantic turn
@@ -421,6 +428,11 @@ export class Render {
     this.drawFrame();
   }
 
+  /** Whether there is a render loop, running or parked. */
+  public isStarted(): boolean {
+    return this.frameLoop !== null;
+  }
+
   /**
    * Running requestAnimationFrame, and rendering process
    */
@@ -475,8 +487,16 @@ export class Render {
     // owns the renderer now.
     const entryGeneration = this.loopGeneration;
 
-    this.update();
+    // The loop also after a listener's error: the book is not to be left without it.
+    finishAll(
+      () => this.update(),
+      () => {
+        this.startLoop(entryGeneration);
+      },
+    );
+  }
 
+  private startLoop(entryGeneration: number): void {
     // BEFORE `stop()`, and the order is the whole guard. `stop()` bumps
     // `loopGeneration` itself, so a check placed after it compares the
     // generation against one this method just moved — always unequal, always
@@ -825,6 +845,10 @@ export class Render {
       if (this.app.isDestroyed()) return;
     }
 
+    // A resize can run while UI is stripping the old pages' classes.
+    // Let the incoming collection set its own sides when it opens.
+    if (this.app[REPLACING_PAGES]()) return;
+
     if (this.rightPage !== null) {
       this.rightPage.setOrientation(PageOrientation.RIGHT);
     }
@@ -1036,7 +1060,10 @@ export class Render {
     // `lastShown` (cancelled before its first frame) is still cleaned. The
     // sweep never asks the live collection — required because `PageFlip.clear()`
     // destroys the collection before `releasePages` → here.
-    this.sweepShownSet();
+    //
+    // Collected before, and swept last: taking a class off a page can run its own
+    // code, and what that puts on screen is not ours to drop.
+    const victims = this.collectShownSet();
 
     this.flippingPage = null;
     this.bottomPage = null;
@@ -1047,6 +1074,8 @@ export class Render {
     // NEXT fold. Every other piece of per-turn state is dropped here; this one
     // was simply missed.
     this.pageRect = null;
+
+    this.sweepShownSet(victims);
   }
 
   /**
@@ -1057,9 +1086,11 @@ export class Render {
    * flipping/bottom references.
    */
   public releasePages(): void {
-    this.cancelAnimation();
+    // Swept with the rest, by `cancelAnimation`.
+    this.collectShownSet();
     this.leftPage = null;
     this.rightPage = null;
+    this.cancelAnimation();
   }
 
   /**
@@ -1175,9 +1206,10 @@ export class Render {
     // `show()`, and `UI.cancelGesture`'s repaint.
     this.requestFrame();
 
-    if (page !== null) page.setOrientation(PageOrientation.RIGHT);
-
+    // Stored first, here and below: the class it writes can run the page's own
+    // code, and pages that code loads are not to be replaced by this one.
     this.rightPage = page;
+    page?.setOrientation(PageOrientation.RIGHT);
   }
 
   /**
@@ -1187,9 +1219,8 @@ export class Render {
   public setLeftPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null) page.setOrientation(PageOrientation.LEFT);
-
     this.leftPage = page;
+    page?.setOrientation(PageOrientation.LEFT);
   }
 
   /**
@@ -1199,12 +1230,10 @@ export class Render {
   public setBottomPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null)
-      page.setOrientation(
-        this.direction === FlipDirection.BACK ? PageOrientation.LEFT : PageOrientation.RIGHT,
-      );
-
     this.bottomPage = page;
+    page?.setOrientation(
+      this.direction === FlipDirection.BACK ? PageOrientation.LEFT : PageOrientation.RIGHT,
+    );
   }
 
   /**
@@ -1215,14 +1244,12 @@ export class Render {
   public setFlippingPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null)
-      page.setOrientation(
-        this.direction === FlipDirection.FORWARD && this.orientation !== Orientation.PORTRAIT
-          ? PageOrientation.LEFT
-          : PageOrientation.RIGHT,
-      );
-
     this.flippingPage = page;
+    page?.setOrientation(
+      this.direction === FlipDirection.FORWARD && this.orientation !== Orientation.PORTRAIT
+        ? PageOrientation.LEFT
+        : PageOrientation.RIGHT,
+    );
   }
 
   /**
@@ -1514,13 +1541,11 @@ export class Render {
   private drawStaticPage(page: Page | null, side: PageOrientation, leavesOn: FlipDirection): void {
     if (page === null) return;
 
-    if (
-      this.direction === leavesOn &&
-      this.flippingPage?.getDrawingDensity() === PageDensity.HARD
-    ) {
+    const { flippingPage } = this;
+    if (this.direction === leavesOn && flippingPage?.getDrawingDensity() === PageDensity.HARD) {
       setZIndexIfChanged(page.getElement(), String(this.getSettings().startZIndex + 5));
 
-      page.setHardDrawingAngle(180 + this.flippingPage.getHardAngle());
+      page.setHardDrawingAngle(180 + flippingPage.getHardAngle());
       page.draw(PageDensity.HARD);
     } else {
       page.simpleDraw(side);
@@ -1604,36 +1629,54 @@ export class Render {
    * the live collection — a steady-state `drawFrame` must not touch `getPages`.
    */
   private clear(): void {
-    const current = this.collectWorkingSet();
-
     for (const page of this.lastShown) {
-      if (current.has(page)) continue;
-
-      // Hide by REMOVING the shown class, not by writing `display:none`
-      // inline — and certainly not by wiping cssText, which took the
-      // consumer's own inline styles with it every frame.
-      removeClass(page.getElement(), '--shown');
+      // Asked anew each time: hiding a page can run its own code, and that may load
+      // other pages or turn the book.
+      if (this.collectWorkingSet().has(page)) continue;
 
       // Temporary-copy trap: the mover is the CLONE; cleanup runs on the owner.
       // Only while that clone is still the owner's copy. A completed turn drops
       // its copy before READ, and a turn chained from that READ clones the
       // same leaf again before this frame; hiding through the owner here
       // detached the NEW copy, and the chained turn animated invisibly.
-      const owner = page.getCopyOwner();
-      if (owner !== null) {
-        if (owner.getTemporaryCopy() === page) owner.hideTemporaryCopy();
-      } else if (
-        page.getTemporaryCopy() !== null &&
-        page.getTemporaryCopy() !== this.flippingPage
-      ) {
-        // Owner left the set while still holding a clone that is not the
-        // current mover (stale after a slot swap). Same hide the full-scan
-        // clear used to perform per page.
-        page.hideTemporaryCopy();
-      }
+      //
+      // Or the owner left the set while still holding a clone that is not the
+      // current mover (stale after a slot swap). Same hide the full-scan
+      // clear used to perform per page.
+      //
+      // Before the page is hidden: a turn begun from there can have a clone of it.
+      const copy = page.getCopyOwner() === null ? page.getTemporaryCopy() : page;
+      if (copy !== this.flippingPage) copy?.dropCopy();
+      if (this.collectWorkingSet().has(page)) continue;
+      this.lastShown.delete(page);
+
+      // Hide by REMOVING the shown class, not by writing `display:none`
+      // inline — and certainly not by wiping cssText, which took the
+      // consumer's own inline styles with it every frame.
+      this.hide(page);
     }
 
-    this.lastShown = current;
+    this.collectShownSet();
+  }
+
+  /** Another book has taken the page, which may be on screen there. */
+  public hasLost(page: Page): boolean {
+    const parent = nodeOf(page.getElement(), 'parentElement');
+    return parent !== this.element && isBlock(parent);
+  }
+
+  /** One handed back to the host is still this book's to clean. */
+  private hide(page: Page): void {
+    if (!this.hasLost(page)) removeClass(page.getElement(), '--shown');
+  }
+
+  /**
+   * On record before the class is written, and by the page itself: drawing one can
+   * run its own code, which may turn the book or load other pages, and the drawing
+   * then goes on. Whatever has `--shown` is here for the next frame to hide.
+   */
+  public recordShown(page: Page): void {
+    this.lastShown.add(page);
   }
 
   /**
@@ -1641,30 +1684,49 @@ export class Render {
    * `cancelAnimation`, collection replacement via `releasePages`). Iterates
    * `lastShown` plus the current page slots — never the live collection.
    * Not per-frame.
+   *
+   * Hiding a page can run its own code. If that loads other pages, the newer sweep
+   * takes the pages still to do out of `lastShown`, and this one leaves them: they
+   * may be on screen again.
    */
-  private sweepShownSet(): void {
-    const victims = new Set(this.lastShown);
-    for (const page of [this.leftPage, this.rightPage, this.flippingPage, this.bottomPage]) {
-      if (page === null) continue;
-      victims.add(page);
-      const owner = page.getCopyOwner();
-      if (owner !== null) victims.add(owner);
-    }
-
+  private sweepShownSet(victims = this.collectShownSet()): void {
+    // The clones first, or a turn begun from `hide` moves one that then goes. Each
+    // is a victim itself, or that of a leaf that is one.
+    const copies = victims.map((page) =>
+      page.getCopyOwner() === null ? page.getTemporaryCopy() : page,
+    );
+    for (const copy of copies) copy?.dropCopy();
     for (const page of victims) {
-      removeClass(page.getElement(), '--shown');
-      const owner = page.getCopyOwner();
-      if (owner !== null) {
-        owner.hideTemporaryCopy();
-      } else {
-        // Real leaf: drop any clone it still owns. The clone half is handled
-        // via copyOwner above; this covers an owner present without its clone
-        // still sitting in `victims` (clone already detached).
-        page.hideTemporaryCopy();
-      }
+      if (this.lastShown.delete(page)) this.hide(page);
     }
+  }
 
-    this.lastShown.clear();
+  /**
+   * Draw the pages at rest, now that they are chosen, and not with the next frame:
+   * by then the browser has blurred the field the reader was in, because
+   * {@link reload} hid its page. In their places, and not only visible: a frame is
+   * painted before the next one if this runs in a `requestAnimationFrame` or
+   * `ResizeObserver` callback. Not the whole of {@link drawFrame}: a turn that a
+   * `flip` listener has just started has no fold to draw before its first frame.
+   *
+   * Each side is read when its turn comes: drawing the left page can run its own
+   * code, and the right one may then be in another book.
+   */
+  public showResting(): void {
+    for (const [slot, side] of [
+      ['leftPage', PageOrientation.LEFT],
+      ['rightPage', PageOrientation.RIGHT],
+    ] as const) {
+      const page = this[slot];
+      if (page === null) continue;
+      page.simpleDraw(side);
+    }
+  }
+
+  /** Put the pages of this frame on record with the rest, and return them all. */
+  private collectShownSet(): Page[] {
+    for (const page of this.collectWorkingSet()) this.lastShown.add(page);
+    return Array.from(this.lastShown);
   }
 }
 

@@ -241,7 +241,9 @@ Nothing in the API changed; what a host can observe did.
   audio or sets a flag at turn start now sees the original untouched.
   `read` used to fire while the copy was still in the tree (a hover peel
   copies at `fold_corner`, and a drag continuing from it announces `user_fold`
-  with the copy already present).
+  with the copy already present). Since 3.2.4 the copy of a scrolled page is
+  scrolled too, so `scroll` events fire on elements inside `[data-stf-clone]`:
+  leave those out in a listener that captures `scroll` on the document.
 - **Media in the copy.** `<video>` becomes a canvas of what the page shows (its
   poster until it has played, else the current frame); `<audio>`, `<iframe>`,
   `<embed>`, `<object>` become an empty box of the same size. The copy no
@@ -331,6 +333,12 @@ Hard leaves are still declared with `data-density="hard"` on the page element.
 `hardCovers: true` hardens **both** covers regardless of page-count parity, and
 a hard back cover is shown alone in its landscape spread, like the front.
 
+The engine injects its stylesheet where its host element is: into the shadow
+root, or the head of the document it is in. A book in a shadow root or an iframe
+no longer needs `injectStyles: false` and a stylesheet of its own. The host has
+to be in there when the pages are loaded. `ensureFlipbookStyles()` still writes
+to the head of the page's document.
+
 ## React binding
 
 Handler renames (all receive payloads directly, no `.data`):
@@ -357,6 +365,41 @@ Handler renames (all receive payloads directly, no `.data`):
   the spread that shows `page`, not the page the engine opened at. If the two differ,
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
+- **Turns requested by a page while it is added or handed back** (3.2.4). While
+  `loadFromHTML` or `updateFromHtml` puts pages into a book that has some, or
+  hands old ones back, a custom element cannot turn the book from its
+  `connectedCallback`, `disconnectedCallback` or `attributeChangedCallback`. In
+  the core `flipNext`, `flipPrev`, `flipToPage`, `turnToNextPage` and
+  `turnToPrevPage` return `false`, `turnToPage` does nothing (it returns nothing
+  either way), and one `turnRejected` with `superseded` follows for all of them
+  together. `flipToPage` and `turnToPage` no longer throw `PAGE_NOT_IN_SPREAD` /
+  `INVALID_PAGE` there. `updateFromHtml` draws the pages on screen before it
+  returns, and refuses a turn they ask for then as well. A turn asked for as
+  `loadFromHTML` shows its opening pages goes ahead, and so does one from a
+  listener of the load. While the very first
+  `loadFromHTML` adds its pages there is no book yet, as in earlier releases:
+  `flipNext` and `flipPrev` return `false` with `notReady`, and `flipToPage` and
+  `turnToPage` throw `NOT_LOADED`.
+- **Drags take their direction from where they were pressed** (3.2.4). In
+  landscape, a drag that starts on a page with nothing to turn (the left page
+  of the first spread, the right page of the last) no longer folds the other
+  page when the pointer crosses the spine; press the page you want to turn. In
+  portrait the page turns both ways, and a slow drag goes by the part of it that
+  was pressed: the left two fifths turn back and the rest forward, or the other
+  way round with `readingDirection: 'rtl'`. One that starts just inside the left
+  edge therefore no longer turns forward (with `rtl`, back). If the part pressed
+  has nothing to turn to (on the first page, the part that turns back), the drag takes
+  the direction of the part the pointer is over, once that is one the book can
+  turn in. Left of the page counts as the part that turns forward (with `rtl`,
+  back). Swipes are unchanged: they go the way they move.
+- **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
+  reports where it opened, a turn that `page` would undo at once returns
+  `false`, and `onTurnRejected` reports `superseded` once. These are instant
+  turns (`flippingTime={0}` or reduced motion), and `turnToPage()` when the book
+  mounts or `pageTransition` is `'instant'`. Animated `flipNext()`, `flipPrev()`
+  and `flipToPage()` turn the book; update `page` from `onPageChange` to stay
+  there. To open somewhere else, set `page`.
+- **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window move now comes once the book is at rest, or earlier if the reader would be left on a blank page. Until then the old and new elements of a page can both be mounted; the new one is hidden (an inline `display: none`) and `inert`, also when it rewrites its own `style` or `class`, and gets its own `display` back when the book takes it over. Code that keeps undoing the hiding in a loop can make the page show. A page that measures itself while it waits reads a size of zero. A reader who turns pages faster than they animate can lose some of those turns, fewer with a larger radius, and with a radius of 1 a second quick turn uncovers a blank page as it plays. Wrap the component in a host element to avoid both.
 - **Opening, emptying and refilling.** The first pages a book gets are announced
   by `onReady`, `onLoaded` and `onPagesChanged`, in that order. A book mounted
   without pages announces nothing until they arrive. Of the three, any later

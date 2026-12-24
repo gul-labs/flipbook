@@ -14,15 +14,15 @@ checklist is the open list.
 This page is the **checklist** of open items beside the locked 3.0 surface
 ([API-CONTRACT.md](./API-CONTRACT.md)).
 
-| Section                  | May reopen locked surface?          |
-| ------------------------ | ----------------------------------- |
-| Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1 only                          |
-| API additions            | No — additive only                  |
-| Contract amendments      | **Yes — owner + ADR required**      |
-| Conditional              | Evidence gate first                 |
-| Internal / architecture  | No (unless it changes public types) |
-| Examples & OSS polish    | No                                  |
+| Section                  | May reopen locked surface?            |
+| ------------------------ | ------------------------------------- |
+| Honesty / docs (do next) | No                                    |
+| Known defects            | FB-D1, FB-D15 to FB-D18, FB-D22 to 27 |
+| API additions            | No — additive only                    |
+| Contract amendments      | **Yes — owner + ADR required**        |
+| Conditional              | Evidence gate first                   |
+| Internal / architecture  | No (unless it changes public types)   |
+| Examples & OSS polish    | No                                    |
 
 Accepted constraints that are **not** work items:
 [KNOWN-LIMITATIONS.md](./KNOWN-LIMITATIONS.md).  
@@ -46,10 +46,9 @@ Rejected / never: TRIAGED-BACKLOG §5.
 
 ---
 
-## Known defects, not fixed (audit 2026-12-23)
+## Known defects (audit 2026-12-23)
 
-Each was reproduced with an executed probe. They are open because the fix needs
-a design decision, or is riskier than the defect.
+Each was reproduced with an executed probe. The open ones need a design decision, or the fix is riskier than the defect.
 
 - [ ] **FB-D1 Odd page count with `hardCovers`, landscape: the lone inner page
       changes sides.** Five pages lay out as `[0], [1,2], [3], [4]` (contract
@@ -58,53 +57,142 @@ a design decision, or is riskier than the defect.
       left would make the turn back from `[4]` jump instead, because a real book
       has a blank page there. Needs an owner decision on the layout. Workaround:
       give a hard-cover book an even page count.
-- [ ] **FB-D2 A parked mouse peel sets the direction of a touch drag**
-      (`Flip.fold` reuses the existing `calc`). Seen with synthetic events only;
-      confirm on a hybrid device before changing the drag path.
-- [ ] **FB-D3 Listeners share one event payload** (`EventObject`): a handler
-      that mutates `e.data.visiblePages` changes what the next handler sees.
-      Copy the array first.
-- [ ] **FB-D4 `updateSettings({ hardCovers: undefined })` from plain JS** is not
-      refused, and the next `updateFromHtml` builds a book without covers.
-      TypeScript rejects it and the React binding strips it.
-- [ ] **FB-D5 DOM order after `updateFromHtml`** (`UI.updateItems`): kept pages
-      stay where they are and new ones are appended, so Tab and screen-reader
-      order can differ from page order in a vanilla book after an insert or
-      reorder. Moving a page would reload any iframe in it.
-- [ ] **FB-D6 The portrait fold copy loses scroll offset, `<select>` choice and
-      CSS animation progress** (`Page.newTemporaryCopy`). The page itself keeps
-      them; only the moving copy differs, for the length of the turn.
-- [ ] **FB-D7 Books inside a shadow root or an iframe** get no injected styles
-      (`ensureFlipbookStyles` writes to `document.head`). Ship
-      `@gullabs/flipbook-core/style.css` into that root and pass
-      `injectStyles: false`. In an iframe, `respectInteractiveContent` also does
-      not recognise controls (`instanceof` across documents).
-- [ ] **FB-D8 `lazyRadius` with component pages: a second quick turn is
-      cancelled.** The placeholder is a `<div>`, so a component page remounts
-      when the window moves, which reloads the pages. Children that are plain host
-      elements (`<div>`, `<section>`) are not affected.
-- [ ] **FB-D9 A load started by a page's own `connectedCallback`** while the
-      engine adopts the pages (`UI` constructor and `updateItems` loops) can
-      leave a page outside the book, or old pages beside new ones, when it
-      reuses the same page elements or interrupts `updateFromHtml`. The loops
-      need to stop once the load is superseded. Start such a load from an engine
-      event or a timer instead.
-- [ ] **FB-D10 A React remount keeps the old host size.** Changing `hardCovers`
-      and `style` in the same render on an `autoSize={false}` book restores the
-      size saved by the old engine (`UI.destroy`) after React wrote the new one.
-      Change `style` in a later render.
-- [ ] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
-      `loadFromHTML`** makes `UI.update` throw `DESTROYED`. The React binding is
-      not affected.
-- [ ] **FB-D12 A turn requested from the opening `onPageChange` shows for a
-      moment.** With `flippingTime={0}`, `ref.flipNext()` called there turned
-      nothing in 3.2.2. In 3.2.3 it turns, and a controlled `page` that does not
-      follow turns it back, so the listener sees 3, 4, 3 (`HTMLFlipBook.tsx`,
-      load effect).
-- [ ] **FB-D13 A `PageFlipError` thrown by an `onPageChange` handler during
-      `ref.flipNext()`** is reported as a `setup` rejection although the page
-      moved (`PageFlip.ts`, `requestTurn`). `turnToPage` and `flipToPage` are
-      fixed.
+- [x] **FB-D2 A parked mouse peel set the direction of a touch drag.** A drag
+      now goes the way of its own start point; one from the hovered corner goes
+      on with the same fold. Proven with synthetic events, not on a hybrid
+      device. (2026-12-23)
+- [x] **FB-D3 Listeners shared one event payload.** Each gets its own copy.
+      (2026-12-23)
+- [x] **FB-D4 `updateSettings({ hardCovers: undefined })` from plain JS** (also
+      `initialPage`, `injectStyles`) changes nothing now. (2026-12-23)
+- [x] **FB-D5 DOM order after `updateFromHtml`.** New pages go in at their
+      place, and kept pages are reordered where the browser has `moveBefore`.
+      What Safari cannot do is in
+      [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#reading-order-after-a-reorder-in-safari).
+      (2026-12-23)
+- [x] **FB-D6 The portrait fold copy** keeps scroll offsets and the `<select>`
+      choice. CSS animations are in
+      [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#css-animations-restart-in-the-portrait-fold).
+      (2026-12-23)
+- [x] **FB-D7 Books inside a shadow root or an iframe** get the styles in that
+      root, and controls in an iframe are recognised. (2026-12-23)
+- [x] **FB-D8 `lazyRadius` with component pages: a second quick turn was
+      cancelled.** The reload now waits until the book is at rest, so a turn, a drag or a press is kept while every visible page is real. If one is a placeholder the reload comes at once and ends the turn. (2026-12-24) Still open: steady quick turning loses some turns (3, 2 and 1 of nine with a radius of 1, 2 and 3), and with `lazyRadius={1}` a second quick turn uncovers a blank page as it plays. Closing both needs a core method that replaces one page's element without a reload (an API addition, owner decision). Until then use a radius of 2 or more,
+      or a host element around the component. A press held still for
+      more than a second while the lazy window moves is dropped, as in 3.2.3.
+- [x] **FB-D9 A load started by a page's own `connectedCallback`** (or
+      `disconnectedCallback`, `adoptedCallback`, `attributeChangedCallback`) at
+      any write the engine makes to a page, the fold copy included: the newest
+      request wins and the older one stops. Turns from there are refused while
+      pages are replaced. `packages/core/tests/reentrancy.test.ts` tries every
+      request from every such callback.
+      (2026-12-23)
+- [x] **FB-D10 A React remount kept the old host size.** The newest `style`
+      wins, also on unmount, `ref.destroy()`, `<Activity>` and when `autoSize`
+      is turned off in the same render. (2026-12-23)
+- [x] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
+      `loadFromHTML`** no longer throws. (2026-12-23)
+- [x] **FB-D12 A turn requested from the opening `onPageChange` showed for a
+      moment.** The ref methods refuse a turn that `page` would undo at once,
+      with one `superseded` rejection. Animated turns run as in 3.2.3.
+      (2026-12-23) Still open: an instant turn on the engine itself,
+      `ref.pageFlip().flipNext()`, is not refused there; the binding cannot
+      reach core's turn barrier.
+- [x] **FB-D13 A `PageFlipError` thrown by a listener during `flipNext` /
+      `flipPrev`** reaches the caller. (2026-12-23)
+- [x] **FB-D14 A fast flick took its direction from the first move, not the
+      press.** A drag now goes the way it was pressed. (2026-12-23)
+- [ ] **FB-D15 Media in the fold copy is paired by position in a list.** When a
+      custom element adds a `<video>` (or another embed) to itself while the page
+      is cloned, every later embed in the copy gets the picture of the one before
+      it, and the last one stays a live player for the turn
+      (`packages/core/src/Page/Page.ts:827`, `freezeCloneMedia`). The same in
+      3.2.3. Scroll offsets and `<select>` choices are paired by tree position
+      (`copyOf`), which is the likely fix. (2026-12-24)
+- [ ] **FB-D16 A cover that an update turns into an inner page keeps `--hard`
+      beside `--soft`.** It is drawn soft, but host CSS written for
+      `.stf__item.--hard` still matches it. The `Page` constructor adds the class
+      of the new density and takes nothing off, because a `--hard` there can be the
+      host's own (`packages/core/src/Page/Page.ts:177`). The same in 3.2.3. An
+      author's own `--soft` or `--hard` beside the engine's class is the same open
+      question, for every load: the page has both while it is in the book.
+      (2026-12-24)
+- [ ] **FB-D17 An `updateFromHtml` that throws after dropping pages leaves the
+      book without them.** `UI.updateItems` takes the dropped pages out of the DOM
+      (`packages/core/src/UI/UI.ts:693`) before the new ones go in and are built
+      (`packages/core/src/PageFlip.ts:935`). If either throws, for instance on an
+      item that is not an element, the engine keeps the old collection: a book of
+      six still counts six with one in the block, `turnToPage(3)` lands on a page
+      that is not in the document, and `flipNext()` returns `false`. An error of
+      the caller, and the same in spirit in 3.2.3. (2026-12-24)
+- [ ] **FB-D18 Pages handed over between two copies of the engine.** From a book of
+      one copy to a book of another (two bundles, or CJS beside ESM), from inside a
+      callback, pages can be lost or restored out of order. Which book has a page is
+      recorded per copy (`packages/core/src/UI/UI.ts:97`, `leafOwner`), so neither
+      copy can tell that the other took it. The same in 3.2.3. One record shared by
+      all copies was tried and taken out again: a book that was handed some of the
+      pages, and gave them back first, put them after the rest. See
+      [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#two-copies-of-the-engine-on-one-page).
+      (2026-12-24)
+- [x] **Reentrant navigation.** At fff4f15, a caught orientation error left
+      the turn barrier open (`PageFlip.ts:835`). An invalid `flipToPage` could
+      report `DESTROYED` instead of `PAGE_NOT_IN_SPREAD` if the previous turn's
+      listener destroyed the book (`Flip/Flip.ts:698`). A listener starting its
+      own absolute turn and then throwing also lost the new target
+      (`Flip/Flip.ts:765`).
+- [x] **Swap lifetime and notifications.** At fff4f15, `PageFlip.ts:802` kept
+      the previous collection and its source elements after replacement and even
+      destruction. A resize during adoption also called `show()` on the outgoing
+      collection (`PageFlip.ts:404,1152`), announcing the same move twice with
+      different page counts.
+- [x] **FB-D19 Page order after an early handback.** `clear()` records the
+      original order before hiding any page. If a class callback hands pages to
+      another book from the same copy of the engine and that book immediately
+      returns them, the first book restores their positions once the following
+      siblings are back. A page moved elsewhere stays there. Moving a page to
+      restore its order can still blur a field inside it. (2026-12-24)
+- [x] **FB-D20 Absolute turns during a change of orientation.** `flipToPage`
+      keeps the requested page through the commit. If a page callback splits a
+      landscape spread during that commit, the requested leaf stays visible,
+      just as with `turnToPage`. (2026-12-24)
+- [x] **FB-D21 Side classes on dropped pages.** A resize while `updateFromHtml`
+      releases a page no longer puts `--left` or `--right` back on it. The new
+      collection sets the sides when it opens. (2026-12-24)
+- [ ] **FB-D22 With `flippingTime={0}`, an editor on the page turned to does not
+      always take the focus** (React). A control that focuses itself as it is
+      mounted on the arriving page got the focus in 4 of 30 browser runs; the
+      book took it in the others. The same in 3.2.3. Not reproduced with an
+      animated turn. (2026-12-24)
+- [ ] **FB-D23 The browser can blur a control before React renders the turn**
+      (React), so the `onBlur` of the render before the turn runs, not the one
+      the turn's render would have set (22 of 64 browser runs; 23 of 64 in
+      3.2.3). (2026-12-24)
+- [ ] **FB-D24 A shown page can stay `inert` until React's next render**
+      (React). `inert` follows the render, not the engine's event. While a jump
+      or an instant turn is suspended (Suspense, a transition), the page turned
+      to stays `inert` until something else renders, so a control on it cannot be
+      focused inside `onPageChange`. The same in 3.2.3. An attempt to open the
+      page before, or right after, the handler reordered page events for a page
+      that turns the book when it becomes reachable (commits 485f2b9, abdf2b0).
+      (2026-12-24)
+- [ ] **FB-D25 Steady turning with `lazyRadius` and component pages still loses
+      turns** (React). Of 9 turns asked for at a steady pace, 6, 7 and 8 were
+      made at radius 1, 2 and 3; 3.2.3 made 5. A turn asked for while a page that
+      would be visible is still a placeholder is dropped. See also FB-D8.
+      (2026-12-24)
+- [ ] **FB-D26 Focus after a control is kept but rendered hidden** (React).
+      When the control that had the focus on the page turned to is blurred and
+      then rendered `hidden` (not removed), focus stays on the document body; the
+      book takes it only when the control is removed or its page is out of sight
+      (`packages/react/src/HTMLFlipBook.tsx`, the visibility test looks at the
+      page, not at the control). Found in review of 27e3104. (2026-12-24)
+- [ ] **FB-D27 Test gaps.** The second `collectWorkingSet()` check in
+      `Render.clear()` has no test that fails without it. Restoring a page's
+      position after a handback can still blur a focused control inside it when
+      the page has to move. The React fuzz against the 3.2.3 binding differs in 7
+      of 400 seeds, in focus only (seeds 74, 158, 342: body in 3.2.3, the book
+      now; 29, 245, 308, 364: the harness focuses a page that is `inert`).
+      (2026-12-24)
 
 ---
 

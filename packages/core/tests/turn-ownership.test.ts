@@ -1219,11 +1219,11 @@ describe('a load made while an older load is adopting its pages', () => {
       expect(book.getBlockElement().isConnected).toBe(true);
       expect(host.querySelectorAll('.stf__block')).toHaveLength(1);
       expect(host.querySelectorAll('.stf__wrapper')).toHaveLength(1);
-      // Handed back undressed, and not lost with the discarded block.
-      for (const item of older) {
-        expect(item.parentElement).toBe(host);
-        expect(item.className).not.toMatch(/stf__|--/);
-      }
+      // Handed back undressed, and not lost with the discarded block. The last one
+      // was never taken: the older load ended at the page before it, so it is
+      // where it was, in no document.
+      expect(older.map((item) => item.parentElement)).toEqual([host, host, null]);
+      for (const item of older) expect(item.className).not.toMatch(/stf__|--/);
 
       book.turnToPage(4);
       expect(book.getCurrentPageIndex()).toBe(4);
@@ -1247,7 +1247,8 @@ describe('a load made while an older load is adopting its pages', () => {
     expect(thrown).toBeNull();
     expect(host.querySelector('.stf__block')).toBeNull();
     expect(host.classList.contains('stf__parent')).toBe(false);
-    expect(older.map((item) => item.parentElement)).toEqual([host, host, host]);
+    // The last page was never taken, so there is nothing to give back.
+    expect(older.map((item) => item.parentElement)).toEqual([host, host, null]);
   });
 });
 

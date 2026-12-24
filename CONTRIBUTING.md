@@ -36,8 +36,9 @@ pnpm lint               # ESLint flat config, --max-warnings=0 (incl. examples)
 pnpm test               # Vitest unit (core + react projects)
 pnpm test:coverage      # v8 coverage + global floors (see vitest.config.ts)
 pnpm test:coverage-areas  # per-file floors on Flip/UI/Render/React critical paths
+pnpm compare:release    # plain pages behave as in the last release, except as declared (needs the release tags)
 pnpm quality            # fast local: preflight + typecheck + lint + test
-pnpm quality:ci         # **merge bar**: workflow guards + format + coverage + areas + build + size + isolated types + packed artifacts
+pnpm quality:ci         # **merge bar**: workflow guards + format + comparison with the last release + coverage + areas + build + size + isolated types + packed artifacts
 pnpm quality:examples   # demo builds only
 pnpm quality:full       # quality:ci + examples + full audit
 ```

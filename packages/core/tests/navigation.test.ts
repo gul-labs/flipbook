@@ -7,6 +7,7 @@ import { Flip, FlipDirection } from '../src/Flip/Flip';
 type CollectionStub = {
   spread: number;
   spreadCount: number;
+  show: (page: number) => void;
   getCurrentSpreadIndex: () => number;
   getSpreadCount: () => number;
   getSpreadIndexByPage: (page: number) => number | null;
@@ -18,6 +19,9 @@ type CollectionStub = {
 function makeFlip(options?: { pageCount?: number; currentPage?: number }) {
   const collection: CollectionStub = {
     spread: 1,
+    show(page) {
+      this.spread = page;
+    },
     // Portrait stub: one spread per page.
     spreadCount: options?.pageCount ?? 0,
     getCurrentSpreadIndex() {
@@ -112,7 +116,7 @@ describe('flipToPage / turnToPage failure surface (shipped Flip)', () => {
   test('flipToPage with flippingTime 0 does not throw after a successful instant turn', () => {
     const { flip, collection } = makeFlip({ pageCount: 8, currentPage: 1 });
     expect(() => flip.flipToPage(3, FlipCorner.TOP)).not.toThrow();
-    expect(collection.spread).not.toBe(1);
+    expect(collection.spread).toBe(3);
   });
 
   test('flipNext stays FORWARD under direction rtl (no shared-resolver invert)', () => {
