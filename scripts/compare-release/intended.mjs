@@ -5,16 +5,21 @@
  * that does NOT have the change. Once the baseline is newer than that, the entry
  * is switched off, and should be deleted.
  *
- * `watch(session)` returns `{ step, allows }`. `step(record)` sees every step
- * before its differences are judged; `allows(difference)` says whether one is
- * this change. Pin BOTH sides, the old value and the new one, to what the change
- * predicts. "Something about the order changed" would hide every later defect in
- * the order. An entry that explains nothing fails the run.
+ * `watch(session)` returns three functions. `step(record)` sees every step before
+ * it is judged. `allows(difference)` says whether a difference is this change;
+ * pin BOTH sides, the old value and the new one, to what the change predicts,
+ * because "something about the order changed" would hide every later defect in the
+ * order. `missing(record)` lists the places where the change was due and is not
+ * there, which `allows` never hears about: the engines are then simply equal.
+ *
+ * A class difference is one class of one element: `word`, and how often the
+ * element had it `before` and has it `now`.
  */
 
 const words = (text) => (text ?? '').split(' ').filter(Boolean);
-const sameWords = (a, b) => [...a].sort().join(' ') === [...b].sort().join(' ');
 const isCopy = (name) => name.endsWith('(copy)');
+const isEngines = (name) => name.startsWith('stf__');
+const pageOf = (what) => /^class of (p\d+)$/.exec(what)?.[1];
 
 export const INTENDED = [
   {
@@ -27,6 +32,8 @@ export const INTENDED = [
     watch() {
       let before = [];
       let now = [];
+      // The copy of a turning page is always the last child.
+      const withCopies = (order, seen) => [...order, ...words(seen).filter(isCopy)].join(' ');
 
       return {
         step({ call, before: old }) {
@@ -36,12 +43,12 @@ export const INTENDED = [
           if (call.method === 'loadFromHTML') {
             // A new block: the pages, then the engine's four shadows. The same in both.
             const shadows = words(old.seen.get('order in block')).filter(
-              (name) => name.startsWith('stf__') && !isCopy(name),
+              (name) => isEngines(name) && !isCopy(name),
             );
             before = [...list, ...shadows];
             now = [...before];
           } else if (call.method === 'updateFromHtml') {
-            const stays = (name) => name.startsWith('stf__') || list.includes(name);
+            const stays = (name) => isEngines(name) || list.includes(name);
             before = before.filter(stays);
             before.push(...list.filter((page) => !before.includes(page)));
             now = now.filter(stays);
@@ -50,15 +57,52 @@ export const INTENDED = [
               now.splice(i === 0 ? 0 : now.indexOf(list[i - 1]) + 1, 0, page);
             });
           } else if (call.method === 'clear' || call.method === 'destroy') {
-            before = before.filter((name) => name.startsWith('stf__'));
-            now = now.filter((name) => name.startsWith('stf__'));
+            before = before.filter(isEngines);
+            now = now.filter(isEngines);
           }
         },
         allows({ what, before: old, now: next }) {
-          if (what !== 'order in block') return false;
-          // The copy of a turning page is always the last child.
-          const copies = words(old).filter(isCopy);
-          return old === [...before, ...copies].join(' ') && next === [...now, ...copies].join(' ');
+          return (
+            what === 'order in block' &&
+            old === withCopies(before, old) &&
+            next === withCopies(now, old)
+          );
+        },
+        missing({ now: next }) {
+          const order = next.seen.get('order in block');
+          const expected = withCopies(now, order);
+          return order === undefined || order === expected
+            ? []
+            : [{ what: 'order in block', expected }];
+        },
+      };
+    },
+  },
+  {
+    id: 'CHANGELOG 3.2.4, "Focus after updateFromHtml"',
+    after: '3.2.3',
+    summary: 'the pages on screen have --shown when updateFromHtml returns, not one frame later',
+
+    watch() {
+      /** The pages on screen, in the one step the change is about. */
+      let onScreen = [];
+
+      return {
+        step({ call, now: next }) {
+          const visible = next.seen.get('getVisiblePages');
+          onScreen =
+            call?.method === 'updateFromHtml' && visible.startsWith('[')
+              ? JSON.parse(visible).map((index) => call.pages[index])
+              : [];
+        },
+        allows({ what, word, before, now }) {
+          return word === '--shown' && before === 0 && now === 1 && onScreen.includes(pageOf(what));
+        },
+        missing({ now: next }) {
+          return onScreen
+            .map((page) => `class of ${page}`)
+            .filter((what) => !words(next.seen.get(what)).includes('--shown'))
+            .map((what) => ({ what, expected: '--shown' }));
         },
       };
     },
@@ -69,8 +113,9 @@ export const INTENDED = [
     summary: 'clear() and destroy() during a landscape turn leave no --hard / --soft on a page',
 
     watch({ book, authoredClass }) {
-      /** Page to the class the old engine left on it. */
-      const left = new Map();
+      const DENSITY = ['--hard', '--soft'];
+      /** Page to the density classes the old engine got wrong on it. */
+      const wrong = new Map();
       let handedBackMidTurn = false;
       let turning = false;
 
@@ -82,30 +127,76 @@ export const INTENDED = [
             (call?.method === 'clear' || call?.method === 'destroy');
           turning = old.seen.get('isAnimating') === 'true';
         },
-        allows({ what, before: old, now: next, step }) {
-          const page = /^class of (p\d+)$/.exec(what)?.[1];
-          if (page === undefined) return false;
+        allows({ what, word, before, now, step }) {
+          const page = pageOf(what);
+          if (page === undefined || !DENSITY.includes(word)) return false;
+          if (step.now.seen.get(`parent of ${page}`) === 'stf__block') return false;
 
-          const inBook = step.now.seen.get(`parent of ${page}`) === 'stf__block';
-          if (inBook) {
-            // Refilled: the class that was left is still there, so the engine's
-            // own come after it. Same classes, other order.
-            return left.has(page) && sameWords(words(old), words(next));
+          // As the author wrote it now, and not before.
+          const authored = words(authoredClass.get(page)).includes(word) ? 1 : 0;
+          if (now !== authored || before !== 1 - authored) return false;
+
+          if (handedBackMidTurn) wrong.set(page, [...(wrong.get(page) ?? []), word]);
+          return wrong.get(page)?.includes(word) === true;
+        },
+        missing({ now: next }) {
+          if (!handedBackMidTurn) return [];
+          return [...authoredClass].flatMap(([page, authored]) => {
+            const what = `class of ${page}`;
+            const density = (text) =>
+              DENSITY.filter((word) => words(text).includes(word)).join(' ');
+            const expected = density(authored);
+            return density(next.seen.get(what)) === expected
+              ? []
+              : [{ what, expected: expected || 'no density class' }];
+          });
+        },
+      };
+    },
+  },
+  {
+    id: 'CHANGELOG 3.2.4, "Pages handed back": your own --hard / --soft',
+    after: '3.2.3',
+    summary:
+      'a page handed back, or loaded again after an interrupted turn, has the --hard / --soft its author wrote on it, as after a first load',
+
+    watch({ authoredClass }) {
+      const DENSITY = ['--hard', '--soft'];
+      /** In a book before, and loaded again since: it starts from its author's classes. */
+      const reloaded = new Set();
+      const loaded = new Set();
+      let there = new Set();
+      const inBook = (seen, page) => seen.get(`parent of ${page}`) === 'stf__block';
+
+      return {
+        step({ call, before: old }) {
+          for (const page of call?.pages ?? []) {
+            const handedOver = call.method === 'loadFromHTML' || !there.has(page);
+            if (loaded.has(page) && handedOver) reloaded.add(page);
           }
-
-          // Handed back: what it has now is the author's, and it had exactly one
-          // class more. (An authored engine name may be missing, in both alike.)
-          const own = words(next);
-          const authored = words(authoredClass.get(page));
-          const extra = words(old).filter((name) => !own.includes(name));
-          if (extra.length !== 1 || !['--hard', '--soft'].includes(extra[0])) return false;
-          if (authored.includes(extra[0]) || !own.every((name) => authored.includes(name))) {
-            return false;
-          }
-          if (!sameWords(words(old), [...own, extra[0]])) return false;
-
-          if (handedBackMidTurn) left.set(page, extra[0]);
-          return left.get(page) === extra[0];
+          there = new Set([...authoredClass.keys()].filter((page) => inBook(old.seen, page)));
+          for (const page of there) loaded.add(page);
+        },
+        allows({ what, word, before, now, step }) {
+          const page = pageOf(what);
+          return (
+            page !== undefined &&
+            DENSITY.includes(word) &&
+            before === 0 &&
+            now === 1 &&
+            (!inBook(step.now.seen, page) || reloaded.has(page)) &&
+            words(authoredClass.get(page)).includes(word)
+          );
+        },
+        missing({ now: next }) {
+          return [...authoredClass].flatMap(([page, authored]) => {
+            const what = `class of ${page}`;
+            const has = words(next.seen.get(what));
+            return DENSITY.filter(
+              (word) =>
+                words(authored).includes(word) && !inBook(next.seen, page) && !has.includes(word),
+            ).map((word) => ({ what, expected: word }));
+          });
         },
       };
     },

@@ -229,3 +229,42 @@ describe('lazy placeholders keep the engine-owned page root', () => {
     }
   });
 });
+
+describe('a book locked to a page', () => {
+  test('goes back to it from a turn that cut its return short', () => {
+    const raf = installRafQueue();
+    try {
+      const handle = createRef<FlipBookHandle>();
+      const seen: number[] = [];
+      render(
+        <HTMLFlipBook
+          ref={handle}
+          width={200}
+          height={300}
+          flippingTime={400}
+          page={2}
+          onPageChange={(book) => seen.push(book.page)}
+          usePortrait
+        >
+          {Array.from({ length: 8 }, (_, i) => (
+            <div key={i}>{i}</div>
+          ))}
+        </HTMLFlipBook>,
+      );
+      raf.flush();
+      const engine = handle.current!.pageFlip()!;
+      act(() => void handle.current!.turnToPage(4));
+      raf.flush(3);
+      // On its way back to 2. This lands that turn and leaves again, which in
+      // one render looks as if the book had not moved.
+      expect(engine.isAnimating()).toBe(true);
+      seen.length = 0;
+      act(() => void handle.current!.turnToPage(4));
+      raf.flush();
+      expect(engine.getCurrentPageIndex()).toBe(2);
+      expect(seen).toEqual([2, 4, 2]);
+    } finally {
+      raf.restore();
+    }
+  });
+});

@@ -231,8 +231,62 @@ export function prepareWindow(window) {
   };
   window.HTMLMediaElement.prototype.load = () => {};
   window.console.warn = () => {};
+  screen.flushStyles = batchCanvasStyles(window.document);
 
   return screen;
+}
+
+/**
+ * For a `<video>`, the copy of a turning page gets a canvas with every computed
+ * property set one by one. jsdom writes the whole `style` attribute again for each,
+ * hundreds of times, which took half of the run. So the writes to a canvas are
+ * collected, and made in one go before anything is read. None is left out.
+ *
+ * Returns the function that makes the writes that are still waiting.
+ */
+function batchCanvasStyles(document) {
+  const waiting = new Set();
+  const createElement = document.createElement.bind(document);
+
+  document.createElement = (tag, ...rest) => {
+    const element = createElement(tag, ...rest);
+    if (tag !== 'canvas') return element;
+
+    const { style } = element;
+    let writes = [];
+    const flush = () => {
+      waiting.delete(flush);
+      if (writes.length === 0) return;
+      const text = writes.map(([name, value]) => `${name}: ${value};`).join(' ');
+      writes = [];
+      style.cssText += text;
+    };
+    const setProperty = (name, value, priority) => {
+      if (value === '' || priority) {
+        flush();
+        style.setProperty(name, value, priority);
+        return;
+      }
+      writes.push([name, value]);
+      waiting.add(flush);
+    };
+    const batched = new Proxy(style, {
+      get(_, key) {
+        if (key === 'setProperty') return setProperty;
+        flush();
+        const value = Reflect.get(style, key, style);
+        return typeof value === 'function' ? value.bind(style) : value;
+      },
+      set(_, key, value) {
+        flush();
+        return Reflect.set(style, key, value, style);
+      },
+    });
+    Object.defineProperty(element, 'style', { get: () => batched });
+    return element;
+  };
+
+  return () => waiting.forEach((flush) => flush());
 }
 
 /**
@@ -291,6 +345,7 @@ export function play({ window, screen, PageFlip }, book, script) {
   };
 
   const observe = (returned) => {
+    screen.flushStyles();
     const seen = new Map([
       ['returned', returned],
       ['events', events.join('\n')],

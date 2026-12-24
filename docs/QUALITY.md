@@ -85,14 +85,21 @@ release did, except for the differences declared in
 - Drags and hovers call `startUserTouch` / `userMove` / `userStop`. The pointer
   listeners in `UI` are not exercised.
 - A defect that both versions have is not a difference.
+- The order of names inside `class` is not compared. It decides nothing in CSS
+  or `classList`; only code that compares the whole `className` string, or an
+  exact `[class="…"]` selector, can see it. Every name is compared on its own
+  with the number of times it occurs, so a lost, added or doubled class is a
+  difference and has to be declared by name.
 
 **When it goes red**, it prints the first session, step and value of each kind
 of difference. If the change is not meant, fix the engine. If it is, add an
-entry to `intended.mjs`: the defect id, `after` (the last release without the
-change) and a check that predicts both the old value and the new one. A check
-that only recognises the kind of difference would hide later defects of that
-kind. An entry that explains nothing also fails the run. After the next release
-its entries switch themselves off; delete them then.
+entry to `intended.mjs`: the defect id or changelog line, `after` (the last
+release without the change), and two checks. `allows` predicts both the old value
+and the new one; a check that only recognises the kind of difference would hide
+later defects of that kind. `missing` names the places where the change is due
+but absent: there the two engines are equal, so nothing else would report it. An
+entry that explains nothing also fails the run. After the next release its
+entries switch themselves off; delete them then.
 
 To see it fail, copy `packages/core/src`, break the copy and pass it with
 `pnpm compare:release --engine <copy>`. `--baseline <tag or commit>`, or
@@ -100,11 +107,10 @@ To see it fail, copy `packages/core/src`, break the copy and pass it with
 `@gullabs/flipbook-core@` tag up to the version in `package.json`, not counting
 one on the current commit.
 
-**It is not part of `quality:ci`.** It takes about 30 seconds on a developer
-machine with 8 workers and about 40 with 4, so probably over a minute on a CI
-runner. It also needs the release tags, and stops with a message when a clone
-has none (`git fetch --tags`). Run it by hand when `packages/core/src` changes
-and before a release.
+**It is part of `quality:ci`.** It costs about 60 seconds of processor time,
+spread over up to 8 workers. It needs the release tags: the CI job checks out
+with `fetch-depth: 0`, which brings them. A clone without them stops with a
+message (`git fetch --tags`).
 
 ## Open: frame-time gate
 

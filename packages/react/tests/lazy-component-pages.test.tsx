@@ -1311,3 +1311,175 @@ describe('a controlled book', () => {
     expect(held(ref)).toBe('-----567--');
   });
 });
+
+/**
+ * Two pages with one key are the consumer's mistake, which used to cost a line
+ * in the console. The books render without end if the binding loses track.
+ */
+describe('pages that share a key', () => {
+  const mount = (keys: string, lazyRadius: number, strict = false) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ref = newRef();
+    const count = { commits: 0 };
+    const onRender = () => {
+      count.commits += 1;
+      if (count.commits > 300) throw new Error('renders without end');
+    };
+    const view = render(
+      wrapped(
+        strict,
+        <Profiler id="book" onRender={onRender}>
+          <HTMLFlipBook {...base} ref={ref} lazyRadius={lazyRadius}>
+            {[...keys].map((key, n) => (
+              <Page key={key} n={n} />
+            ))}
+          </HTMLFlipBook>
+        </Profiler>,
+      ),
+    );
+    frames();
+    return { ref, view, count, errors };
+  };
+
+  test.each([
+    { name: 'one near and one far', keys: 'abcdae', lazyRadius: 1, strict: false },
+    { name: 'one near and one far', keys: 'abcdae', lazyRadius: 1, strict: true },
+    { name: 'next to each other', keys: 'abbdefg', lazyRadius: 2, strict: false },
+    { name: 'next to each other', keys: 'abbdefg', lazyRadius: 2, strict: true },
+    { name: 'all of them', keys: 'aaaaaa', lazyRadius: 1, strict: false },
+  ])('$name (StrictMode: $strict)', ({ keys, lazyRadius, strict }) => {
+    const { ref, view, count } = mount(keys, lazyRadius, strict);
+    const last = keys.length - 1;
+    for (let at = 0; at <= last; at += 1) {
+      const window = [...keys].map((_, n) => (Math.abs(n - at) <= lazyRadius ? String(n) : '-'));
+      expect(held(ref)).toBe(window.join(''));
+      expect(strays(view.container, ref)).toBe(0);
+      if (at === last) break;
+      count.commits = 0;
+      act(() => void ref.current!.flipNext());
+      frames();
+      expect(count.commits).toBeLessThan(12);
+    }
+    view.unmount();
+    expect(live.size).toBe(0);
+  });
+
+  test('are reported, once per key', () => {
+    const { ref, errors } = mount('abcaab', 1);
+    act(() => void ref.current!.flipNext());
+    frames();
+    expect(errors.mock.calls.map(([text]) => String(text).slice(0, 48))).toEqual([
+      '[flipbook] Two pages have the same key, `a`. Giv',
+      '[flipbook] Two pages have the same key, `b`. Giv',
+    ]);
+  });
+});
+
+test('a turn renders only the pages that cross the edge of the window', () => {
+  const rendered: number[] = [];
+  const Counted = forwardRef<HTMLDivElement, { n: number }>(function Counted({ n }, ref) {
+    rendered.push(n);
+    return <div ref={ref}>{n}</div>;
+  });
+  const ref = newRef();
+  render(
+    <HTMLFlipBook {...base} ref={ref} lazyRadius={2}>
+      {Array.from({ length: 12 }, (_, n) => (
+        <Counted key={n} n={n} />
+      ))}
+    </HTMLFlipBook>,
+  );
+  frames();
+  rendered.length = 0;
+  act(() => void ref.current!.flipNext());
+  frames();
+  expect(held(ref)).toBe('0123--------');
+  expect(rendered).toEqual([3]);
+});
+
+test('pages kept as constants can still change places', () => {
+  const constant = components(8);
+  const ref = newRef();
+  const ui = (list: ReactElement[]) => (
+    <HTMLFlipBook {...base} ref={ref} lazyRadius={7}>
+      {list}
+    </HTMLFlipBook>
+  );
+  const view = render(ui(constant));
+  frames();
+  view.rerender(ui([...constant].reverse()));
+  frames();
+  expect(held(ref)).toBe('76543210');
+  view.rerender(ui(constant.slice(3)));
+  frames();
+  expect(held(ref)).toBe('34567');
+  expect(strays(view.container, ref)).toBe(0);
+});
+
+test('a press that jumps to a far page does not wait to show it', () => {
+  const ref = newRef();
+  const view = render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {components(10)}
+    </HTMLFlipBook>,
+  );
+  frames();
+  const page = engineOf(ref).getPageElement(0)!;
+  page.addEventListener('pointerdown', () => void ref.current!.turnToPage(8));
+  act(() => {
+    const press = new MouseEvent('pointerdown', { bubbles: true, clientX: 20, clientY: 150 });
+    Object.defineProperty(press, 'pointerId', { value: 1 });
+    page.dispatchEvent(press);
+  });
+  // Still pressed.
+  expect(held(ref)).toBe('-------789');
+  expect(strays(view.container, ref)).toBe(0);
+});
+
+describe('an observer that undoes the hiding of a waiting page', () => {
+  test.each([
+    { what: 'its `display`', undo: (page: HTMLElement) => (page.style.display = 'block') },
+    { what: 'its `inert`', undo: (page: HTMLElement) => page.removeAttribute('inert') },
+  ])('of $what is outlasted, not fought for ever', async ({ undo }) => {
+    const ref = newRef();
+    const view = render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {components(8)}
+      </HTMLFlipBook>,
+    );
+    frames();
+    act(() => void ref.current!.flipNext());
+    frames(5);
+    let undone = 0;
+    const observer = new MutationObserver((records) => {
+      for (const page of new Set(records.map((record) => record.target as HTMLElement))) {
+        const hidden = page.style.display === 'none' && page.hasAttribute('inert');
+        // The engine's own pages are not in this fight.
+        if (!hidden || page.classList.contains('stf__item')) continue;
+        undone += 1;
+        // Instead of a test that never ends.
+        if (undone < 5000) undo(page);
+      }
+    });
+    observer.observe(view.container, {
+      subtree: true,
+      attributeFilter: ['style', 'inert'],
+    });
+    // Lands the first turn and starts the next, so that page 2 has to wait.
+    act(() => void ref.current!.flipNext());
+    await act(async () => Promise.resolve());
+    const waiting = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
+      (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
+    )!;
+    expect(undone).toBeGreaterThan(10);
+    expect(undone).toBeLessThan(500);
+    expect(waiting.style.visibility).toBe('hidden');
+    expect(waiting.style.position).toBe('absolute');
+    observer.disconnect();
+    frames();
+    expect(held(ref)).toBe('-123----');
+    expect(waiting.isConnected).toBe(true);
+    expect(waiting.style.visibility).toBe('');
+    expect(strays(view.container, ref)).toBe(0);
+  });
+});

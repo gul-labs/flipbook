@@ -393,3 +393,51 @@ test('a listener that throws ends the opening: its refusal is reported, and late
     rejected: [superseded(3)],
   });
 });
+
+describe('the media query for reduced motion', () => {
+  const mount = (flippingTime: number, matchMedia: () => unknown) => {
+    const ref = createRef<FlipBookHandle>();
+    const query = vi.fn(matchMedia);
+    render(
+      <HTMLFlipBook width={200} height={300} usePortrait flippingTime={flippingTime} ref={ref}>
+        {[0, 1, 2].map((n) => (
+          <div key={n}>{n}</div>
+        ))}
+      </HTMLFlipBook>,
+    );
+    frames();
+    vi.stubGlobal('matchMedia', query);
+    return { book: ref.current!, query };
+  };
+
+  // What a reset `vi.fn()` answers.
+  test('may be mocked with nothing where no turn takes time', () => {
+    const { book, query } = mount(0, () => undefined);
+    let turned: boolean[] = [];
+    act(() => {
+      turned = [book.flipNext(), book.flipToPage(2), book.flipPrev()];
+    });
+    expect(turned).toEqual([true, true, true]);
+    expect(query).not.toHaveBeenCalled();
+  });
+
+  test('is only asked for by the engine once the book is open', () => {
+    const { book, query } = mount(400, () => ({ matches: false }));
+    act(() => void book.pageFlip()!.flipNext());
+    frames();
+    const byEngine = query.mock.calls.length;
+    query.mockClear();
+    act(() => void book.flipPrev());
+    frames();
+    expect(query).toHaveBeenCalledTimes(byEngine);
+  });
+
+  test('may be mocked with nothing during an instant opening', () => {
+    vi.stubGlobal('matchMedia', () => undefined);
+    const asked = vi.fn((book: Book) => void book.flipNext());
+    const { events, rejected } = open({ onOpening: asked });
+    expect(asked).toHaveReturned();
+    expect(events.filter((event) => event.startsWith('change'))).toEqual(['change 3']);
+    expect(rejected.map((info) => info.reason)).toEqual(['superseded']);
+  });
+});

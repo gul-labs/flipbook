@@ -10,10 +10,32 @@ export interface WaitingPages {
   release: (pages?: Iterable<HTMLElement>) => void;
 }
 
-interface Display {
+interface Declaration {
   value: string;
   priority: string;
 }
+
+interface Hidden {
+  /** The `display` its owner gave it. */
+  display: Declaration;
+  /** How often its owner has undone the hiding. */
+  undone: number;
+  /** The owner's `visibility` and `position`, once those are what hides it. */
+  outOfSight: [visibility: Declaration, position: Declaration] | null;
+}
+
+/**
+ * How often a page is hidden again within one wait. Another observer that shows
+ * whatever gets hidden would take turns with this one for ever, before the
+ * browser gets to paint or to anything else. Far more than an owner that writes
+ * its styles on every frame needs.
+ */
+const PATIENCE = 100;
+
+const read = (page: HTMLElement, name: string): Declaration => ({
+  value: page.style.getPropertyValue(name),
+  priority: page.style.getPropertyPriority(name),
+});
 
 /**
  * An inline `display: none !important`, because the page's owner may style it
@@ -26,21 +48,28 @@ interface Display {
  * @param beforeHiding Called for a page about to be hidden, to rescue the focus.
  */
 export function waitingPages(beforeHiding: (page: HTMLElement) => void): WaitingPages {
-  /** Each hidden page, with the `display` its owner gave it. */
-  const hidden = new Map<HTMLElement, Display>();
+  const hidden = new Map<HTMLElement, Hidden>();
 
-  const cover = (page: HTMLElement): void => {
-    const value = page.style.getPropertyValue('display');
-    const priority = page.style.getPropertyPriority('display');
-    if (value !== 'none' || priority !== 'important') {
-      hidden.set(page, { value, priority });
-      page.style.setProperty('display', 'none', 'important');
+  const cover = (page: HTMLElement, state: Hidden): void => {
+    const display = read(page, 'display');
+    const shown = display.value !== 'none' || display.priority !== 'important';
+    if (shown) state.display = display;
+    if (state.outOfSight !== null) return;
+    if (state.undone > PATIENCE) {
+      // Written once, whatever becomes of it: what does not answer cannot loop.
+      state.outOfSight = [read(page, 'visibility'), read(page, 'position')];
+      page.style.setProperty('visibility', 'hidden', 'important');
+      page.style.setProperty('position', 'absolute', 'important');
+      return;
     }
-    if (!page.hasAttribute('inert')) page.setAttribute('inert', '');
+    const reachable = !page.hasAttribute('inert');
+    if (shown) page.style.setProperty('display', 'none', 'important');
+    if (reachable) page.setAttribute('inert', '');
+    if (shown || reachable) state.undone += 1;
   };
 
   const coverAll = (): void => {
-    for (const page of hidden.keys()) cover(page);
+    for (const [page, state] of hidden) cover(page, state);
     // Our own writes.
     observer?.takeRecords();
   };
@@ -53,7 +82,11 @@ export function waitingPages(beforeHiding: (page: HTMLElement) => void): Waiting
       for (const page of pages) {
         if (hidden.has(page)) continue;
         beforeHiding(page);
-        hidden.set(page, { value: '', priority: '' });
+        hidden.set(page, {
+          display: { value: '', priority: '' },
+          undone: 0,
+          outOfSight: null,
+        });
         observer?.observe(page, { attributeFilter: ['style', 'inert'] });
       }
       coverAll();
@@ -66,7 +99,12 @@ export function waitingPages(beforeHiding: (page: HTMLElement) => void): Waiting
         const own = hidden.get(page);
         if (own === undefined) continue;
         hidden.delete(page);
-        page.style.setProperty('display', own.value, own.priority);
+        page.style.setProperty('display', own.display.value, own.display.priority);
+        if (own.outOfSight !== null) {
+          const [visibility, position] = own.outOfSight;
+          page.style.setProperty('visibility', visibility.value, visibility.priority);
+          page.style.setProperty('position', position.value, position.priority);
+        }
         if (page.getAttribute('style') === '') page.removeAttribute('style');
         page.removeAttribute('inert');
       }

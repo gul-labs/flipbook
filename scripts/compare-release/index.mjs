@@ -97,10 +97,15 @@ async function bundle(sourceDirectory) {
   return outputFiles[0].text;
 }
 
+let nextBook = 0;
+
 function run(workerData) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.mjs', import.meta.url), { workerData });
-    worker.once('message', resolve);
+    worker.on('message', ({ result }) => {
+      if (result) resolve(result);
+      else worker.postMessage(nextBook < BOOKS.length ? nextBook++ : null);
+    });
     worker.once('error', reject);
     worker.once('exit', (code) => reject(new Error(`a worker stopped early (${code})`)));
   });
@@ -126,10 +131,9 @@ const current = await bundle(currentSource);
 const active = INTENDED.filter(({ after }) => semver.lte(baselineVersion, after));
 const retired = INTENDED.filter((entry) => !active.includes(entry));
 
-const shares = Math.max(1, Math.min(8, availableParallelism()));
 const results = await Promise.all(
-  Array.from({ length: shares }, (_, share) =>
-    run({ baseline, current, activeIds: active.map(({ id }) => id), share, shares }),
+  Array.from({ length: Math.max(1, Math.min(8, availableParallelism())) }, () =>
+    run({ baseline, current, activeIds: active.map(({ id }) => id) }),
   ),
 );
 

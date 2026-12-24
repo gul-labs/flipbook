@@ -201,6 +201,37 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
     expect(document.activeElement).not.toBe(document.body);
   });
 
+  test.each([
+    { from: 'a', name: 'moves off the page that leaves', stays: false },
+    { from: 'b', name: 'stays on the page that arrives', stays: true },
+  ])('by the time a turn is reported, focus $name', ({ from, stays }) => {
+    // A browser blurs a hidden page at the end of the frame that hides it, so a
+    // rescue in the effect React runs afterwards finds nothing left to rescue.
+    blockSize = PORTRAIT_BLOCK;
+    const ref = createRef<FlipBookHandle>();
+    const seen: Array<Element | null> = [];
+    const { container, getByTestId } = render(
+      <HTMLFlipBook
+        width={200}
+        height={300}
+        flippingTime={0}
+        ref={ref}
+        onPageChange={() => seen.push(document.activeElement)}
+      >
+        {['a', 'b', 'c'].map((label) => (
+          <div key={label}>
+            <button type="button" data-testid={label}>
+              {label}
+            </button>
+          </div>
+        ))}
+      </HTMLFlipBook>,
+    );
+    getByTestId(from).focus();
+    act(() => void ref.current!.flipNext());
+    expect(seen).toEqual([stays ? getByTestId(from) : bookRoot(container)]);
+  });
+
   test('landscape: leaving a two-leaf spread rescues focus from either leaf', async () => {
     blockSize = LANDSCAPE_BLOCK;
     const ref = createRef<FlipBookHandle>();
@@ -439,4 +470,43 @@ describe('book-owned controls share navigation shortcuts', () => {
     expect(fireEvent.keyDown(button, { key: 'ArrowRight' })).toBe(true);
     expect(ref.current?.pageFlip()?.getCurrentPageIndex()).toBe(0);
   });
+});
+
+test('pages the engine was made to let go of are not left inert', () => {
+  const ref = createRef<FlipBookHandle>();
+  const { getByTestId } = render(
+    <HTMLFlipBook width={200} height={300} ref={ref}>
+      {pages('a', 'b', 'c', 'd', 'e')}
+    </HTMLFlipBook>,
+  );
+  const last = getByTestId('page-e');
+  expect(last.hasAttribute('inert')).toBe(true);
+  act(() => ref.current!.pageFlip()!.clear());
+  expect(last.hasAttribute('inert')).toBe(false);
+});
+
+test('a hidden page that loses `inert` gets it back on the next render', () => {
+  const ui = (hidden: boolean) => (
+    <HTMLFlipBook width={200} height={300}>
+      {pages('a', 'b', 'c', 'd')}
+      <div data-testid="own" inert={hidden}>
+        e
+      </div>
+    </HTMLFlipBook>
+  );
+  const { getByTestId, rerender } = render(ui(true));
+  rerender(ui(false));
+  expect(getByTestId('own').hasAttribute('inert')).toBe(true);
+});
+
+test('an unmounted book leaves no page of the consumer inert', () => {
+  const { getByTestId, unmount } = render(
+    <HTMLFlipBook width={200} height={300}>
+      {pages('a', 'b', 'c', 'd', 'e')}
+    </HTMLFlipBook>,
+  );
+  const last = getByTestId('page-e');
+  expect(last.hasAttribute('inert')).toBe(true);
+  unmount();
+  expect(last.hasAttribute('inert')).toBe(false);
 });
