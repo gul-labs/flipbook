@@ -69,18 +69,24 @@ function engineClassesAfter(values: Array<Set<string>>): Set<string> | null {
   return rewritten ? wanted : null;
 }
 
-/** Puts the engine's classes back on `leaf`. Adds only: the rest is the consumer's. */
-function restore(leaf: Element, wanted: Set<string>, engine: PageFlip, visible: boolean): void {
+/** Not turning: whether a leaf is shown is simply whether it is on screen. */
+const atRest = (engine: PageFlip): boolean => engine.getState() === 'read' && !engine.isAnimating();
+
+/**
+ * Puts the engine's classes back on `leaf`. Adds only: the rest is the
+ * consumer's. Returns whether it put `--shown` back.
+ */
+function restore(leaf: Element, wanted: Set<string>, engine: PageFlip, visible: boolean): boolean {
   // The engine hides a leaf with "remove `--shown` if it is there". While
-  // React's write stands it is not there, so that decision leaves no trace. At
-  // rest the answer is simply whether the leaf is on screen.
-  if (engine.getState() === 'read' && !engine.isAnimating()) {
+  // React's write stands it is not there, so that decision leaves no trace.
+  if (atRest(engine)) {
     if (visible) wanted.add('--shown');
     else wanted.delete('--shown');
   }
 
   const missing = [...wanted].filter((name) => !leaf.classList.contains(name));
   if (missing.length > 0) leaf.classList.add(...missing);
+  return missing.includes('--shown');
 }
 
 export interface LeafClassGuard {
@@ -105,6 +111,14 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
   if (typeof MutationObserver === 'undefined') {
     return { watch: () => undefined, flush: () => undefined, stop: () => undefined };
   }
+
+  /**
+   * Leaves whose `--shown` was put back here. The engine takes the class off
+   * the leaves it drew, and may be done with one of these already (it hid the
+   * leaf while React's write stood) or not have drawn it yet. Nothing else
+   * would ever hide them, so they are checked whenever the book is at rest.
+   */
+  const shownHere = new Set<Element>();
 
   const repair = (records: MutationRecord[]): void => {
     if (records.length === 0) return;
@@ -134,7 +148,9 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
 
     for (const [leaf, wanted] of repairs) {
       const index = loaded.get(leaf);
-      if (index !== undefined) restore(leaf, wanted, engine, visible.includes(index));
+      if (index !== undefined && restore(leaf, wanted, engine, visible.includes(index))) {
+        shownHere.add(leaf);
+      }
     }
     // Our own writes.
     observer.takeRecords();
@@ -142,6 +158,25 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
 
   const observer = new MutationObserver(repair);
   const flush = (): void => repair(observer.takeRecords());
+
+  const settle = (): void => {
+    flush();
+    if (shownHere.size === 0 || !atRest(engine)) return;
+    const visible = new Set<Element | null>(
+      engine.getVisiblePages().map((index) => engine.getPageElement(index)),
+    );
+    for (const leaf of shownHere) {
+      if (visible.has(leaf)) continue;
+      leaf.classList.remove('--shown');
+      shownHere.delete(leaf);
+    }
+    observer.takeRecords();
+  };
+  // Every way the leaves on screen can change. The observer is too late for
+  // this: the next turn may start in the same task.
+  engine.on('changeState', settle);
+  engine.on('flip', settle);
+  engine.on('changeOrientation', settle);
 
   return {
     watch: (leaves) => {

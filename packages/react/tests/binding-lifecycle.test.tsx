@@ -15,11 +15,13 @@ import {
   forwardRef,
   StrictMode,
   useState,
+  type CSSProperties,
   type ReactElement,
   type Ref,
 } from 'react';
 import { flushSync } from 'react-dom';
 import { act, cleanup, render } from '@testing-library/react';
+import { PageFlipError } from '@gullabs/flipbook-core';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { FlipBookHandle, TurnRejected } from '@gullabs/react-flipbook';
 
@@ -387,6 +389,161 @@ describe('where a book opens', () => {
     expect(onReady).toHaveBeenCalledTimes(1);
   });
 
+  test('what is announced when a book opens, is emptied and is refilled', () => {
+    const events: string[] = [];
+    const ui = (count: number) => (
+      <HTMLFlipBook
+        {...base}
+        page={2}
+        onReady={(book) => events.push(`ready ${book.pageCount} at ${book.page}`)}
+        onLoaded={(book) => events.push(`loaded ${book.pageCount} at ${book.page}`)}
+        onPagesChanged={(book) => events.push(`pages ${book.pageCount} at ${book.page}`)}
+        onPageChange={(book) => events.push(`change ${book.page}`)}
+      >
+        {leaves(count)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui(0));
+    expect(events).toEqual([]);
+    for (const count of [6, 0, 6]) view.rerender(ui(count));
+    expect(events).toEqual([
+      'ready 6 at 2',
+      'loaded 6 at 2',
+      'pages 6 at 2',
+      'pages 0 at 0',
+      'pages 6 at 2',
+    ]);
+  });
+
+  test('a listener told of the opening may turn the book, and the rest reports that', () => {
+    const ref = newRef();
+    const events: string[] = [];
+    render(
+      <HTMLFlipBook
+        {...base}
+        ref={ref}
+        page={4}
+        onReady={() => ref.current!.turnToPage(1)}
+        onLoaded={(book) => events.push(`loaded ${book.page}`)}
+        onPageChange={(book) => events.push(`change ${book.page}`)}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    // The locked `page` then takes the book back.
+    expect(events).toEqual(['change 1', 'loaded 1', 'change 4']);
+  });
+
+  test('a listener told of the opening may load other pages, and the rest is dropped', () => {
+    const ref = newRef();
+    const events: string[] = [];
+    render(
+      <HTMLFlipBook
+        {...base}
+        ref={ref}
+        page={4}
+        onLoaded={() => engineOf(ref).updateFromHtml([document.createElement('div')])}
+        onPagesChanged={(book) => events.push(`pages ${book.pageCount}`)}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    expect(events).toEqual(['pages 1']);
+  });
+
+  test('a book shown again by `<Activity>` is announced again, at the page it was on', () => {
+    const ref = newRef();
+    const events: string[] = [];
+    const ui = (mode: 'visible' | 'hidden') => (
+      <Activity mode={mode}>
+        <HTMLFlipBook
+          {...base}
+          ref={ref}
+          onReady={(book) => events.push(`ready ${book.page}`)}
+          onLoaded={(book) => events.push(`loaded ${book.page}`)}
+          onPagesChanged={(book) => events.push(`pages ${book.page}`)}
+        >
+          {leaves(6)}
+        </HTMLFlipBook>
+      </Activity>
+    );
+    const view = render(ui('visible'));
+    act(() => {
+      ref.current!.turnToPage(3);
+    });
+    events.length = 0;
+    view.rerender(ui('hidden'));
+    view.rerender(ui('visible'));
+    expect(events).toEqual(['ready 3', 'loaded 3', 'pages 3']);
+  });
+
+  test('a listener told of the opening may destroy the book', () => {
+    const ref = newRef();
+    const events: string[] = [];
+    render(
+      <HTMLFlipBook
+        {...base}
+        ref={ref}
+        page={4}
+        onReady={() => ref.current!.pageFlip()!.destroy()}
+        onLoaded={() => events.push('loaded')}
+        onPagesChanged={(book) => events.push(`pages ${book.pageCount}`)}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    expect(events).toEqual(['pages 0']);
+    expect(ref.current!.pageFlip()).toBeNull();
+  });
+
+  test('`page` and `style` changing together on an empty book keep the new style', () => {
+    const ui = (page: number, count: number, style: CSSProperties) => (
+      <StrictMode>
+        <HTMLFlipBook {...base} autoSize={false} page={page} style={style}>
+          {leaves(count)}
+        </HTMLFlipBook>
+      </StrictMode>
+    );
+    const view = render(ui(0, 0, { width: 350, display: 'block' }));
+    const host = view.container.firstElementChild as HTMLElement;
+    const next = { width: 550, display: 'grid' };
+    for (const count of [0, 6]) {
+      view.rerender(ui(4, count, next));
+      expect([host.style.width, host.style.display]).toEqual(['550px', 'grid']);
+    }
+  });
+
+  test.each([
+    { name: 'handle.destroy()', destroy: (book: FlipBookHandle) => book.destroy() },
+    { name: 'pageFlip().destroy()', destroy: (book: FlipBookHandle) => book.pageFlip()!.destroy() },
+  ])('$name from `onChangeOrientation` while the engine is built', ({ destroy }) => {
+    const ref = newRef();
+    const counts: number[] = [];
+    let armed = false;
+    const ui = (cover: boolean) => (
+      <HTMLFlipBook
+        {...base}
+        ref={ref}
+        hardCovers={cover}
+        onChangeOrientation={() => {
+          if (armed) destroy(ref.current!);
+          armed = false;
+        }}
+        onPagesChanged={(book) => counts.push(book.pageCount)}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui(false));
+    counts.length = 0;
+    armed = true;
+    view.rerender(ui(true));
+    expect(armed).toBe(false);
+    expect(ref.current!.pageFlip()).toBeNull();
+    expect(counts).toEqual([0]);
+    view.unmount();
+  });
+
   test('a `page` change keeps the engine of a book that has pages', () => {
     const ref = newRef();
     const ui = (page: number) => (
@@ -604,7 +761,8 @@ describe('which children are pages', () => {
       view.rerender(ui(6, 4));
 
       expect([indexOf(ref), engineOf(ref).isAnimating()]).toEqual([4, false]);
-      expect(events).toEqual(['loaded 4', 'pages 6 at 4']);
+      // The book was announced when it first had pages. This is a change of them.
+      expect(events).toEqual(['pages 6 at 4']);
     });
   });
 
@@ -1013,10 +1171,11 @@ describe('what the live region says', () => {
  * turn they ask for until it is done.
  */
 describe('listeners that act while the engine is busy', () => {
-  /** Swaps 6 leaves for 8 mid-turn, with `onRead` run from the `read` it causes. */
+  /** Swaps the leaves mid-turn, with `onRead` run from the `read` it causes. */
   function swapMidTurn(
     onRead: (handle: FlipBookHandle) => void,
     onRejected: (handle: FlipBookHandle) => void = () => {},
+    [from, to]: [number, number] = [6, 8],
   ) {
     const ref = newRef();
     const events: string[] = [];
@@ -1041,7 +1200,7 @@ describe('listeners that act while the engine is busy', () => {
           {leaves(count)}
         </HTMLFlipBook>
       );
-      const view = render(ui(6));
+      const view = render(ui(from));
       flush();
       act(() => {
         ref.current!.flipNext();
@@ -1049,7 +1208,7 @@ describe('listeners that act while the engine is busy', () => {
       flush(3);
       events.length = 0;
       armed = true;
-      view.rerender(ui(8));
+      view.rerender(ui(to));
       expect(armed).toBe(false);
     });
     return { ref, events };
@@ -1074,6 +1233,121 @@ describe('listeners that act while the engine is busy', () => {
       expect(indexOf(ref)).toBe(0);
     },
   );
+
+  test.each([
+    { name: 'flipNext into a book left empty', to: 0, ask: (b: FlipBookHandle) => b.flipNext() },
+    {
+      name: 'flipToPage into a book left empty',
+      to: 0,
+      ask: (b: FlipBookHandle) => b.flipToPage(1),
+    },
+    // Refused as a page the old list lacks or as a turn mid-swap: once, either way.
+    {
+      name: 'flipToPage(6) as 5 pages become 7',
+      to: 7,
+      ask: (b: FlipBookHandle) => b.flipToPage(6),
+    },
+    {
+      name: 'turnToPage(6) as 5 pages become 7',
+      to: 7,
+      ask: (b: FlipBookHandle) => b.turnToPage(6),
+    },
+  ])('retrying a refusal from its own report ends: $name', ({ to, ask }) => {
+    const answers: boolean[] = [];
+    const { ref, events } = swapMidTurn(
+      (handle) => answers.push(ask(handle)),
+      (handle) => {
+        if (answers.length < 20) answers.push(ask(handle));
+      },
+      [5, to],
+    );
+    expect(answers).toEqual([false, false]);
+    expect(events.filter((event) => event.startsWith('rejected'))).toHaveLength(1);
+
+    // A request made on its own afterwards is reported again.
+    events.length = 0;
+    expect(ref.current!.flipToPage(99)).toBe(false);
+    expect(events).toHaveLength(1);
+  });
+
+  test('a report that throws does not silence the next one', () => {
+    const ref = newRef();
+    let calls = 0;
+    render(
+      <HTMLFlipBook
+        {...base}
+        ref={ref}
+        onTurnRejected={() => {
+          calls += 1;
+          throw new Error('listener');
+        }}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    for (let i = 0; i < 2; i += 1) {
+      expect(() => ref.current!.turnToPage(99)).toThrow('listener');
+    }
+    expect(calls).toBe(2);
+  });
+
+  // Thrown by a listener, it says nothing about the page that was asked for.
+  test.each([
+    {
+      name: 'onTurnRejected, told by the binding',
+      props: (fail: () => never) => ({ onTurnRejected: fail }),
+      ask: (book: FlipBookHandle) => book.turnToPage(99),
+    },
+    {
+      name: 'onTurnRejected, told by the engine',
+      props: (fail: () => never, ref: { current: FlipBookHandle | null }) => ({
+        onPageChange: () => void ref.current!.flipNext(),
+        onTurnRejected: fail,
+      }),
+      ask: (book: FlipBookHandle) => book.turnToPage(3),
+    },
+    {
+      name: 'onPageChange',
+      props: (fail: () => never) => ({ onPageChange: fail }),
+      ask: (book: FlipBookHandle) => book.turnToPage(3),
+    },
+  ])('a PageFlipError of the consumer is not a refusal: $name', ({ props, ask }) => {
+    const ref = newRef();
+    const own = new PageFlipError('mine', 'INVALID_PAGE');
+    const fail = vi.fn((): never => {
+      throw own;
+    });
+    const rejected = vi.fn();
+    render(
+      <HTMLFlipBook {...base} ref={ref} onTurnRejected={rejected} {...props(fail, ref)}>
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    expect(() => ask(ref.current!)).toThrow(own);
+    expect(fail).toHaveBeenCalledTimes(1);
+    expect(rejected).not.toHaveBeenCalled();
+  });
+
+  test('nor is one thrown while a controlled `page` is applied', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const own = new PageFlipError('mine', 'INVALID_PAGE');
+    const rejected = vi.fn();
+    const ui = (page: number) => (
+      <HTMLFlipBook
+        {...base}
+        page={page}
+        onPageChange={() => {
+          throw own;
+        }}
+        onTurnRejected={rejected}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui(0));
+    expect(() => view.rerender(ui(3))).toThrow(own);
+    expect(rejected).not.toHaveBeenCalled();
+  });
 
   test('a turn overtaken by a newer one is still reported', () => {
     withFrames((flush) => {
@@ -1192,6 +1466,116 @@ describe('listeners that act while the engine is busy', () => {
     const view = render(ui(6));
     view.rerender(ui(8));
     expect(engineOf(ref).getPageCount()).toBe(1);
+  });
+});
+
+/** `loadFromHTML()` on the engine builds a new block; the portal was in the old. */
+describe('a full load through `pageFlip()`', () => {
+  const fresh = (): HTMLElement[] =>
+    Array.from({ length: 3 }, () => document.createElement('section'));
+  const own = (ref: { current: FlipBookHandle | null }): HTMLElement[] =>
+    Array.from({ length: engineOf(ref).getPageCount() }, (_, i) =>
+      engineOf(ref).getPageElement(i)!,
+    );
+  const kinds = [
+    { kind: 'other pages', items: fresh },
+    { kind: "React's own pages", items: own },
+    { kind: 'no pages', items: () => [] },
+  ];
+  /** React's pages, connected and in the block the engine draws in. */
+  const shown = (ref: { current: FlipBookHandle | null }) => {
+    const block = engineOf(ref).getBlockElement();
+    expect(block.isConnected).toBe(true);
+    expect(own(ref).every((leaf) => leaf.parentElement === block)).toBe(true);
+    return mounted(ref);
+  };
+
+  test.each(kinds.flatMap((kind) => [false, true].map((strict) => ({ ...kind, strict }))))(
+    '$kind, from `read` as the children change (StrictMode: $strict)',
+    ({ items, strict }) => {
+      withFrames((flush) => {
+        const errors = vi.spyOn(console, 'error');
+        const ref = newRef();
+        let armed = false;
+        const ui = (count: number, cover = false) => {
+          const book = (
+            <HTMLFlipBook
+              {...base}
+              flippingTime={400}
+              hardCovers={cover}
+              ref={ref}
+              onChangeState={({ state }) => {
+                if (!armed || state !== 'read') return;
+                armed = false;
+                engineOf(ref).loadFromHTML(items(ref));
+              }}
+            >
+              {leaves(count)}
+            </HTMLFlipBook>
+          );
+          return strict ? <StrictMode>{book}</StrictMode> : book;
+        };
+        const view = render(ui(6));
+        flush();
+        act(() => {
+          ref.current!.flipNext();
+        });
+        flush(3);
+        armed = true;
+        view.rerender(ui(8));
+        expect(armed).toBe(false);
+        expect(shown(ref)).toBe('01234567');
+
+        // React can still take pages out, rebuild the engine and unmount.
+        view.rerender(ui(7));
+        expect(shown(ref)).toBe('0123456');
+        view.rerender(ui(7, true));
+        expect(shown(ref)).toBe('0123456');
+        view.unmount();
+        expect(errors).not.toHaveBeenCalled();
+      });
+    },
+  );
+
+  test.each(kinds.slice(0, 2))('$kind, at any other time', ({ items }) => {
+    const ref = newRef();
+    const pages = leaves(6);
+    const view = render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {pages}
+      </HTMLFlipBook>,
+    );
+    act(() => engineOf(ref).loadFromHTML(items(ref)));
+    expect(shown(ref)).toBe('012345');
+    view.unmount();
+  });
+
+  test('no pages, at any other time: the next render brings them back', () => {
+    const ref = newRef();
+    const ui = (label: string) => (
+      <HTMLFlipBook {...base} ref={ref} aria-label={label}>
+        {leaves(6)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui('a'));
+    act(() => engineOf(ref).loadFromHTML([]));
+    view.rerender(ui('b'));
+    expect(shown(ref)).toBe('012345');
+    view.unmount();
+  });
+
+  test("React's own pages, then unmounted before it renders again", () => {
+    const ref = newRef();
+    const view = render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    act(() => {
+      engineOf(ref).loadFromHTML(own(ref));
+      view.unmount();
+    });
+    expect(view.container.childElementCount).toBe(0);
   });
 });
 

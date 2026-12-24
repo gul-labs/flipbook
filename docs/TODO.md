@@ -89,6 +89,13 @@ a design decision, or is riskier than the defect.
       reuses the same page elements or interrupts `updateFromHtml`. The loops
       need to stop once the load is superseded. Start such a load from an engine
       event or a timer instead.
+- [ ] **FB-D10 A React remount keeps the old host size.** Changing `hardCovers`
+      and `style` in the same render on an `autoSize={false}` book restores the
+      size saved by the old engine (`UI.destroy`) after React wrote the new one.
+      Change `style` in a later render.
+- [ ] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
+      `loadFromHTML`** makes `UI.update` throw `DESTROYED`. The React binding is
+      not affected.
 
 ---
 

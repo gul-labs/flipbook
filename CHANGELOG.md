@@ -6,13 +6,13 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Fixed — core: turns, page swaps and jumps
 
-- **Releasing a drag or leaving a hover corner no longer finishes a programmed turn.** A turn started during the gesture was force-finished and could later commit an extra page. It now runs to its end and turns once.
+- **Releasing a drag or leaving a hover corner no longer finishes a programmed turn.** A turn started during the gesture was force-finished and could later commit an extra page. It now runs to its end and turns once, also when the gesture is released as a swipe.
 - **Portrait jump back from a hard leaf.** The turn moved the leaf before the current one, so an unrelated page appeared mid-turn. It now moves the destination leaf.
 - **`read` listeners during a page swap.** A listener that called `destroy()` or loaded other pages from the `read` announced by `loadFromHTML` / `updateFromHtml` was overwritten by the outer swap. The listener now wins, and a turn it requests is refused.
 - **`flipToPage` during an instant jump** could move the book off the requested page. It is now refused like every other turn requested from inside the jump.
 - **A throwing `turnRejected` listener** during an instant jump left every later turn refused. Turns work again after the error.
 - **`turnToNextPage` / `turnToPrevPage` during an animated turn** judged the boundary before committing that turn, so they could refuse a possible turn or return `true` without moving. They now judge it afterwards.
-- **Events during a swap.** `loaded` and `pagesChanged` could describe a book that a listener had already replaced or destroyed. The payload is now read when it is sent.
+- **Events during a swap.** `loaded` and `pagesChanged` could describe a book that a listener had already replaced or destroyed. The payload is now read when it is sent, so `loaded` also reflects a page turn made in `ready`.
 - **Cleared book.** `canTurn('prev')` stayed `true` and `turnToPrevPage()` threw. There is now nowhere to turn.
 - **`once` listeners** could run twice when an earlier listener emitted the same event again. They run once.
 - **Drags inside a jump or a swap.** A drag started from a listener there slipped past the refusal and turned a further page. It is refused too.
@@ -30,9 +30,11 @@ All notable changes to this monorepo will be documented in this file.
 - **Refs on pages.** A cleanup returned by your ref callback was not called, and a stable ref was detached and re-attached on re-renders. Both now behave as on any React element.
 - **`lazyRadius`.** A controlled jump could turn to a blank page, the window from a cover missed a leaf of the next spread, and a `data-density="hard"` page first loaded outside the window stayed soft.
 - **Changing `className` on a page** no longer strips the engine's classes. Hidden pages became visible and dropped into the layout, and no later turn repaired them.
-- **Turns requested during a page swap or a jump** are reported once through `onTurnRejected`; retrying from that callback overflowed the stack. `ref.turnToPage` returns `false` when the book does not show the page.
-- **`destroy()` from a callback during a page swap** threw. It now just destroys the book.
-- **An empty or refilled controlled book** opens at `page`: `onLoaded` reports it and `onPageChange` does not fire.
+- **Turns requested during a page swap or a jump** are reported once through `onTurnRejected`; retrying from that callback overflowed the stack. A turn requested from inside `onTurnRejected` and refused again returns `false` without another report. `ref.turnToPage` returns `false` when the book does not show the page.
+- **`destroy()` from a callback during a page swap,** or from `onChangeOrientation` while the book is being built, threw. It now just destroys the book.
+- **A controlled book that gets its first pages late, or is emptied and refilled,** opens at `page` without calling `onPageChange`. `onReady` and `onLoaded` announce the first pages; a refill is announced by `onPagesChanged` only.
+- **`pageFlip().loadFromHTML()`** detached the React pages or made unmounting throw `NotFoundError`. The rendered children are loaded again.
+- **A `PageFlipError` thrown by your own handler** was reported as a refused turn. It now reaches the caller.
 - **React 18.** Every page with a `ref` logged "`ref` is not a prop" in development, and a string ref crashed the book.
 - **Live region.** An inline `liveRegionText` announced on unrelated re-renders, and a controlled `page` could be announced before the book reached it. It announces the page the book is on.
 
@@ -72,8 +74,12 @@ All notable changes to this monorepo will be documented in this file.
 - **A second `loadFromHTML`** on a loaded book left it empty: the old book, torn
   down last, took the pages and the host's size with it. Two books on one host
   no longer strip or keep each other's host styles.
-- **`destroy()` returns pages in book order** when they were created in script
-  or a neighbour was removed. They came back reversed.
+- **`destroy()` puts pages back where they were in your markup**, also after a
+  reload in another order. Pages created in script come back in book order. They
+  came back reversed or shuffled.
+- **Two books on one host.** Destroying the newer one gives the older one its
+  size and touch-scroll lock back.
+- **A page handed back** no longer keeps its old engine in memory.
 - **Loads under Trusted Types** (`require-trusted-types-for 'script'`). The
   engine creates its elements without markup strings. The `RENDER_SETUP` error
   code is no longer thrown and stays in the type.
@@ -85,11 +91,10 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Changed — observable behaviour
 
-- A controlled book opens at `page` without calling `onPageChange`; seed counters from `onLoaded`.
+- A controlled book opens at `page` without calling `onPageChange`; seed counters from `onLoaded` and keep them up to date from `onPagesChanged`.
 - On an empty book the React handle reports `notReady`, not `boundary`.
-- `flipToPage` returns `false` when called from inside an instant jump, and a turn requested from the `read` of a page swap is refused with `turnRejected` `superseded`.
+- `flipToPage` returns `false` when called from inside an instant jump, no page number is judged there (`turnToPage` threw), and a turn requested from the `read` of a page swap is refused with `turnRejected` `superseded`.
 - `superseded` for a turn refused during a page swap arrives after `pagesChanged` / `loaded`, and its `landedOn` is a page of the new book.
-- A book with no pages gets a new engine when its controlled `page` changes, so `onReady` and `onLoaded` fire for that engine.
 - A press on a page is captured when it becomes a drag, not on `pointerdown`.
 - A `turnRejected` `boundary` from `turnToNextPage` / `turnToPrevPage` is sent after the jump's refusal window closes, so its listener may start a turn.
 - Spelling out the default of `hardCovers`, `initialPage` or `injectStyles` no longer remounts the React book.

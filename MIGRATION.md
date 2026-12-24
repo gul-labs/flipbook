@@ -353,9 +353,18 @@ Handler renames (all receive payloads directly, no `.data`):
   on), so your state never steps back to a page you moved past; and a turn the
   engine abandons (a live resize, `cancelTurn()`) is re-issued because the
   prop is the source of truth. Releases after 3.2.2 add: setting `page` back to
-  the page on screen mid-turn abandons the turn. A book mounts already open at
-  `page`, without an `onPageChange`; seed counters from `onLoaded`. A `page` the
-  book does not have is reported through `onTurnRejected` once, not on every render.
+  the page on screen mid-turn abandons the turn. A book opens at `page` without
+  an `onPageChange`; seed counters from `onLoaded`. A `page` the book does not
+  have is reported through `onTurnRejected` once, not on every render.
+- **Opening, emptying and refilling.** The first pages a book gets are announced
+  by `onReady`, `onLoaded` and `onPagesChanged`, in that order. A book mounted
+  without pages announces nothing until they arrive. Of the three, any later
+  change of the children calls only `onPagesChanged`, including emptying the
+  book and refilling it, so keep a page counter up to date from there as well as from
+  `onLoaded`. A refilled book opens at `page`, or at `initialPage` if it is
+  uncontrolled, again without an `onPageChange`. `onReady` and `onLoaded` come
+  again only with a new engine: after a remount prop changes, or when
+  `<Activity>` shows the book again.
 - **Children are pages, by position.** `null`, `undefined` and booleans in the
   list hold their place as a blank page, so a page's index does not depend on
   its neighbours; filter them out if you do not want the blank. Removing every
@@ -370,7 +379,11 @@ Handler renames (all receive payloads directly, no `.data`):
   `null` before mount, after unmount, and after `destroy()`). Handle actions
   are deliberately forgiving where the engine throws: before mount / after
   unmount they no-op or return `false`, because effects that fire early are
-  normal code.
+  normal code. A turn you ask for from inside `onTurnRejected` and that is
+  refused again only returns `false`; it is not reported a second time.
+- **The children own the pages.** Pages you load through `pageFlip()` with
+  `loadFromHTML()` are replaced by the rendered children, whose elements React
+  creates anew, so state inside them is lost. Change the children instead.
 - **`ref.current.destroy()`** tears the engine down while the component stays
   mounted. The portal drops, Next/Prev become `aria-disabled`, and further
   turns report `onTurnRejected({ code: 'DESTROYED' })` — not `NOT_LOADED`
@@ -385,9 +398,7 @@ Handler renames (all receive payloads directly, no `.data`):
 - The binding remounts the engine when `hardCovers`, `initialPage` or
   `injectStyles` change; everything else updates live. Such a change opens at
   `initialPage` (or the controlled `page`). Hiding and showing the book with
-  React's `<Activity>` rebuilds the engine too, but keeps the reader's page. A
-  book with no pages gets a new engine when its controlled `page` changes, so
-  that it opens there.
+  React's `<Activity>` rebuilds the engine too, but keeps the reader's page.
 - `react` is a **peer dependency** (`>=18`), and the shipped types survive
   pnpm's isolated `node_modules`.
 

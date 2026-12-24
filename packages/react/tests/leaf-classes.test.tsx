@@ -20,7 +20,9 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { act, cleanup, render } from '@testing-library/react';
+import type { PageFlip } from '@gullabs/flipbook-core';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { FlipBookHandle } from '@gullabs/react-flipbook';
 import { ENGINE_LEAF_CLASSES } from '../../core/src/Page/Page';
@@ -381,6 +383,154 @@ describe('the engine moves on before the repair', () => {
     expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
 
     await frames();
+    expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
+  });
+
+  // Through an engine fetched beforehand, so that nothing tells the binding of
+  // the change before the engine acts on it.
+  test.each<{ name: string; renamed: number; run: (engine: PageFlip) => void; at: number }>([
+    {
+      name: 'cancelled, then turned the other way',
+      renamed: 3,
+      run: (engine) => {
+        engine.cancelTurn();
+        engine.flipToPage(1);
+      },
+      at: 1,
+    },
+    {
+      name: 'overtaken twice',
+      renamed: 3,
+      run: (engine) => {
+        engine.flipToPage(5);
+        engine.flipToPage(0);
+      },
+      at: 0,
+    },
+    {
+      name: 'cancelled, then left before it was drawn again',
+      renamed: 2,
+      run: (engine) => {
+        engine.cancelTurn();
+        engine.turnToPage(4);
+      },
+      at: 4,
+    },
+  ])('a turn $name in the task that changes the class', async ({ renamed, run, at }) => {
+    const [ref, plain] = [newRef(), newRef()];
+    render(
+      <>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={plain}>
+          {hosts(6, null)}
+        </HTMLFlipBook>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={ref}>
+          {selfPages(6)}
+        </HTMLFlipBook>
+      </>,
+    );
+    await frames();
+    const engines = [engineOf(plain), engineOf(ref)];
+    act(() => {
+      for (const engine of engines) engine.flipNext();
+    });
+    await frames(4);
+
+    await act(async () => {
+      flushSync(() => rename(renamed, 'page active'));
+      for (const engine of engines) run(engine);
+    });
+    await frames(4);
+    expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
+
+    await frames();
+    expect(engineOf(ref).getVisiblePages()).toEqual([at]);
+    expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
+  });
+
+  // Compared as the state changes, before the engine draws again.
+  test.each<{
+    name: string;
+    before: (engine: PageFlip) => void;
+    renamed: number;
+    then: (engine: PageFlip) => void;
+  }>([
+    {
+      name: 'the leaf a cancelled turn goes back to',
+      before: (engine) => engine.flipNext(),
+      renamed: 2,
+      then: (engine) => engine.cancelTurn(),
+    },
+    {
+      name: 'the leaf under a corner that is picked up',
+      before: (engine) => engine.userMove({ x: 240, y: 290 }, false),
+      renamed: 3,
+      then: (engine) => {
+        engine.startUserTouch({ x: 240, y: 290 });
+        engine.userMove({ x: 200, y: 280 }, false);
+      },
+    },
+  ])('a changed class does not blink out: $name', async ({ before, renamed, then }) => {
+    const [ref, plain] = [newRef(), newRef()];
+    render(
+      <>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={plain}>
+          {hosts(6, null)}
+        </HTMLFlipBook>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={ref}>
+          {selfPages(6)}
+        </HTMLFlipBook>
+      </>,
+    );
+    await frames();
+    const engines = [engineOf(plain), engineOf(ref)];
+    act(() => engines.forEach(before));
+    await frames(4);
+    act(() => rename(renamed, 'page active'));
+    await settle();
+    expect(engineClasses(leafOf(ref, renamed))).toContain('--shown');
+
+    const seen: string[][] = [];
+    for (const [index, book] of [plain, ref].entries()) {
+      engines[index]!.on('changeState', () => {
+        if (book.current !== null) seen.push(allEngineClasses(book));
+      });
+    }
+    act(() => engines.forEach(then));
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual(seen[0]);
+    await frames();
+    expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
+  });
+
+  test('a rotation in the task that changes the class', async () => {
+    blockWidth = LANDSCAPE;
+    const [ref, plain] = [newRef(), newRef()];
+    render(
+      <>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={plain}>
+          {hosts(6, null)}
+        </HTMLFlipBook>
+        <HTMLFlipBook {...base} flippingTime={400} initialPage={2} ref={ref}>
+          {selfPages(6)}
+        </HTMLFlipBook>
+      </>,
+    );
+    await frames();
+    const engines = [engineOf(plain), engineOf(ref)];
+    act(() => {
+      for (const engine of engines) engine.flipNext();
+    });
+    await frames(4);
+    await act(async () => {
+      flushSync(() => rename(3, 'page active'));
+      blockWidth = PORTRAIT;
+      for (const engine of engines) {
+        engine.cancelTurn();
+        engine.update();
+      }
+    });
+    await frames();
+    expect(engineOf(ref).getVisiblePages()).toEqual([2]);
     expect(allEngineClasses(ref)).toEqual(allEngineClasses(plain));
   });
 
