@@ -1017,10 +1017,22 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * them. While the engine is being built, because a listener that destroys it
      * there makes the rest of its load throw. And while a controlled book opens:
      * the engine opens at the page it was built with and the binding then jumps
-     * to `page`, so the consumer hears of the opening once the book is there,
-     * and never of the jump. Mounting is not a turn.
+     * to `page`, so the consumer hears of the opening once the book is there.
      */
     const held = useRef<Array<() => void> | null>(null);
+    /**
+     * Set while a controlled opening still has to reach `onPageChange`, where
+     * consumers sync a URL or a selection from. It comes after `onReady`,
+     * `onLoaded` and `onPagesChanged`, and a listener of those that turns the
+     * book has reported the page by then.
+     */
+    const openingUnreported = useRef(false);
+    /**
+     * Where the book was when its last page was taken away. A refilled engine
+     * starts over at `initialPage`; the consumer last heard of this page, so
+     * only an opening elsewhere is a change to them.
+     */
+    const emptiedAt = useRef<number | null>(null);
     /** Make them, until a listener destroys the book or loads other pages. */
     const release = useCallback(
       (engine: PageFlip, announcements: Array<() => void>): void => {
@@ -1082,6 +1094,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           if (held.current !== null) return;
           const target = applyingControlled.current;
           if (target !== null && !flip.getVisiblePages().includes(target)) return;
+          openingUnreported.current = false;
           notify('onPageChange', e.data);
         });
         flip.on('changeOrientation', (e: WidgetEvent<FlipbookEventMap['changeOrientation']>) => {
@@ -1181,8 +1194,12 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       lastInitialPage.current = props.initialPage;
 
       // A controlled `page` is not known to be in the book until the pages are
-      // here, and may change before that: the load effect opens the book there.
-      const resumed = resume.current?.key === remountKey ? resume.current.page : undefined;
+      // here, and may change before that: the load effect opens the book there,
+      // and announces it as on any mount. Only an uncontrolled book resumes.
+      const resumed =
+        controlledPage === undefined && resume.current?.key === remountKey
+          ? resume.current.page
+          : undefined;
       const engine = new PageFlip(
         root,
         resumed === undefined ? settings : { ...settings, initialPage: resumed },
@@ -1238,6 +1255,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         pageHostRef.current = null;
         setPageHost(null);
         loadedNodes.current = null;
+        emptiedAt.current = null;
         if (engineRef.current === engine) {
           engineRef.current = null;
         }
@@ -1377,6 +1395,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           held.current = announcements;
         }
       }
+      if (nodes.length === 0) emptiedAt.current = engine.getCurrentPageIndex();
       arrivingNodes.current = nodes;
       // Before the load, so that a leaf it releases is no longer watched when
       // the engine takes its classes off.
@@ -1384,7 +1403,14 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       try {
         engine.updateFromHtml(nodes);
         if (held.current !== null && loadedNodes.current === nodes) {
+          const from = emptiedAt.current ?? engine.getCurrentPageIndex();
           engine.turnToPage(controlledPage as number);
+          openingUnreported.current = engine.getCurrentPageIndex() !== from;
+          announcements.push(() => {
+            if (!openingUnreported.current) return;
+            openingUnreported.current = false;
+            notify('onPageChange', snapshotOf(engine));
+          });
         }
       } finally {
         held.current = null;
@@ -1432,6 +1458,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       readNodes,
       retireIfDestroyed,
       release,
+      notify,
       controlledPage,
       reloads,
     ]);

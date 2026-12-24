@@ -32,9 +32,9 @@ All notable changes to this monorepo will be documented in this file.
 - **Changing `className` on a page** no longer strips the engine's classes. Hidden pages became visible and dropped into the layout, and no later turn repaired them.
 - **Turns requested during a page swap or a jump** are reported once through `onTurnRejected`; retrying from that callback overflowed the stack. A turn requested from inside `onTurnRejected` and refused again returns `false` without another report. `ref.turnToPage` returns `false` when the book does not show the page.
 - **`destroy()` from a callback during a page swap,** or from `onChangeOrientation` while the book is being built, threw. It now just destroys the book.
-- **A controlled book that gets its first pages late, or is emptied and refilled,** opens at `page` without calling `onPageChange`. `onReady` and `onLoaded` announce the first pages; a refill is announced by `onPagesChanged` only.
+- **A controlled book that gets its first pages late, or is emptied and refilled,** opens at `page`. `onReady` and `onLoaded` announce the first pages, already at `page`; a refill is announced by `onPagesChanged` only. `onPageChange` follows once if `page` is not where the book would have opened or, on a refill, not where it was when emptied.
 - **`pageFlip().loadFromHTML()`** detached the React pages or made unmounting throw `NotFoundError`. The rendered children are loaded again.
-- **A `PageFlipError` thrown by your own handler** was reported as a refused turn. It now reaches the caller.
+- **A `PageFlipError` thrown by your own handler** during `ref.turnToPage` / `flipToPage` or a controlled change was reported as a refused turn. It now reaches the caller.
 - **React 18.** Every page with a `ref` logged "`ref` is not a prop" in development, and a string ref crashed the book.
 - **Live region.** An inline `liveRegionText` announced on unrelated re-renders, and a controlled `page` could be announced before the book reached it. It announces the page the book is on.
 
@@ -75,8 +75,9 @@ All notable changes to this monorepo will be documented in this file.
   down last, took the pages and the host's size with it. Two books on one host
   no longer strip or keep each other's host styles.
 - **`destroy()` puts pages back where they were in your markup**, also after a
-  reload in another order. Pages created in script come back in book order. They
-  came back reversed or shuffled.
+  reload in another order. Pages created in script come back in the
+  order they were first loaded. They came back reversed or shuffled. Markup you
+  move or remove meanwhile can still change where a page lands.
 - **Two books on one host.** Destroying the newer one gives the older one its
   size and touch-scroll lock back.
 - **A page handed back** no longer keeps its old engine in memory.
@@ -91,10 +92,10 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Changed — observable behaviour
 
-- A controlled book opens at `page` without calling `onPageChange`; seed counters from `onLoaded` and keep them up to date from `onPagesChanged`.
+- `onReady`, `onLoaded` and the first `onPagesChanged` of a controlled book report `page`; they reported the page the engine opened at (usually 0) before the jump. `onPageChange` still follows once when the two differ. Keep counters up to date from `onPagesChanged` too: emptying the book now calls it.
 - On an empty book the React handle reports `notReady`, not `boundary`.
 - `flipToPage` returns `false` when called from inside an instant jump, no page number is judged there (`turnToPage` threw), and a turn requested from the `read` of a page swap is refused with `turnRejected` `superseded`.
-- `superseded` for a turn refused during a page swap arrives after `pagesChanged` / `loaded`, and its `landedOn` is a page of the new book.
+- `superseded` for a turn refused during a page swap arrives after `pagesChanged` / `loaded`, and its `landedOn` describes the new book (`0` when it is empty).
 - A press on a page is captured when it becomes a drag, not on `pointerdown`.
 - A `turnRejected` `boundary` from `turnToNextPage` / `turnToPrevPage` is sent after the jump's refusal window closes, so its listener may start a turn.
 - Spelling out the default of `hardCovers`, `initialPage` or `injectStyles` no longer remounts the React book.

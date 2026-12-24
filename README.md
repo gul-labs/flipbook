@@ -97,7 +97,7 @@ Measured from the published artifacts, both terser-minified, zero runtime depend
 |                                      | raw (min) |    gzip |  brotli |
 | ------------------------------------ | --------: | ------: | ------: |
 | `page-flip@2.0.7` (upstream)         |   44.1 kB | 10.4 kB |  9.3 kB |
-| `@gullabs/flipbook-core` HTML engine |   67.0 kB | 19.1 kB | 17.0 kB |
+| `@gullabs/flipbook-core` HTML engine |   67.5 kB | 19.3 kB | 17.2 kB |
 
 Larger than upstream because of RTL, reduced motion, typed errors, validation,
 and the portrait back-curl fix. This is not a smaller drop-in replacement; it is
@@ -146,8 +146,8 @@ import { useState } from 'react';
 import HTMLFlipBook, { type BookSnapshot } from '@gullabs/react-flipbook';
 
 export function Book() {
-  // Seed from onLoaded (real page + pageCount). onPageChange fires only for
-  // real turns, never on mount — so do not seed the counter from it alone.
+  // Seed from onLoaded (real page + pageCount). Without `page`, onPageChange
+  // fires only for real turns, never on mount, so do not seed from it alone.
   const [book, setBook] = useState<{ page: number; pageCount: number } | null>(null);
   const sync = (s: BookSnapshot) => setBook({ page: s.page, pageCount: s.pageCount });
 
@@ -396,8 +396,9 @@ book.on('flip', () => {
   prop snaps it back. Controlled means both halves.
 - **`sizing: 'fixed'` plus authored bounds throws.** Under fixed, min/max
   derive from `width`/`height`; delete the bounds.
-- **Don't seed page state from `onPageChange`.** It fires only for real turns
-  — use `onLoaded`, which carries the resolved page and count.
+- **Don't seed page state from `onPageChange`.** Without `page` it
+  never fires on mount, and with it only when the book opens away from its
+  first page. Use `onLoaded`, which carries the resolved page and count.
 - **Don't feed `initialPage` from live URL state.** It is a remount key: a
   turn that writes the URL hands back a new `initialPage`, which rebuilds the
   engine at exactly animation end — a flicker on every turn. Freeze the deep

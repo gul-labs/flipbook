@@ -22,7 +22,8 @@ import { useState } from 'react';
 import HTMLFlipBook, { type BookSnapshot } from '@gullabs/react-flipbook';
 
 export function Book() {
-  // Seed from onLoaded. onPageChange fires only for real turns, never on mount.
+  // Seed from onLoaded. Without `page`, onPageChange fires only for real turns,
+  // never on mount.
   const [book, setBook] = useState<{ page: number; pageCount: number } | null>(null);
   const sync = (s: BookSnapshot) => setBook({ page: s.page, pageCount: s.pageCount });
 
@@ -46,8 +47,10 @@ export function Book() {
 
 ## First-hour rules
 
-1. **`onLoaded` for the initial counter** — `onPageChange` / core `flip` do not
-   fire on mount (only when the page index actually changes).
+1. **`onLoaded` for the initial counter** — `onPageChange` / core `flip` fire
+   only when the page index changes, so a book that opens at its first page or
+   at `initialPage` does not call them. A controlled `page` elsewhere calls
+   `onPageChange` once, after `onLoaded`.
 2. **Style an inner wrapper**, not the leaf root. The engine writes position,
    size, clip, and paper onto the root every draw.
 3. **Controlled `page` needs `onPageChange`** — otherwise the engine turns and

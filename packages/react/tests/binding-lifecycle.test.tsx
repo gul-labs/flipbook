@@ -149,7 +149,7 @@ describe('controlled `page` with changing children', () => {
       expect({ engine: indexOf(ref), state: api.page, seen }).toEqual({
         engine: 1,
         state: 1,
-        seen: [1],
+        seen: [6, 1],
       });
     });
   });
@@ -162,7 +162,7 @@ describe('controlled `page` with changing children', () => {
     expect({ engine: indexOf(ref), state: api.page, seen }).toEqual({
       engine: 3,
       state: 3,
-      seen: [3],
+      seen: [6, 3],
     });
   });
 });
@@ -352,14 +352,14 @@ describe('where a book opens', () => {
     };
   };
 
-  test('a controlled deep link loads at its page and reports no turn', () => {
+  test('a controlled deep link loads at its page, then reports it as a page change', () => {
     const { events, handlers } = log();
     render(
       <HTMLFlipBook {...base} {...handlers} page={3}>
         {leaves(6)}
       </HTMLFlipBook>,
     );
-    expect(events).toEqual(['loaded 3']);
+    expect(events).toEqual(['loaded 3', 'change 3']);
   });
 
   test('so does one whose children arrive later', () => {
@@ -371,7 +371,7 @@ describe('where a book opens', () => {
     );
     const view = render(ui(0));
     view.rerender(ui(6));
-    expect(events).toEqual(['loaded 3']);
+    expect(events).toEqual(['loaded 3', 'change 3']);
   });
 
   test('so does one whose `page` changes while it is still empty', () => {
@@ -385,7 +385,7 @@ describe('where a book opens', () => {
     const view = render(ui(0, 0));
     view.rerender(ui(4, 0));
     view.rerender(ui(4, 6));
-    expect(events).toEqual(['loaded 4']);
+    expect(events).toEqual(['loaded 4', 'change 4']);
     expect(onReady).toHaveBeenCalledTimes(1);
   });
 
@@ -410,9 +410,138 @@ describe('where a book opens', () => {
       'ready 6 at 2',
       'loaded 6 at 2',
       'pages 6 at 2',
+      'change 2',
+      // Refilled where it was: the page the consumer last heard of.
       'pages 0 at 0',
       'pages 6 at 2',
     ]);
+  });
+
+  test.each([
+    { name: 'a `page` the engine opens at anyway', props: { page: 0 }, expected: ['loaded 0'] },
+    {
+      name: 'a `page` equal to `initialPage`',
+      props: { page: 3, initialPage: 3 },
+      expected: ['loaded 3'],
+    },
+    {
+      name: 'a `page` inside the opening spread',
+      props: { page: 1 },
+      width: LANDSCAPE,
+      expected: ['loaded 0'],
+    },
+    { name: 'an uncontrolled book', props: { initialPage: 3 }, expected: ['loaded 3'] },
+    {
+      name: 'a `page` other than `initialPage`, 0 included',
+      props: { page: 0, initialPage: 3 },
+      expected: ['loaded 0', 'change 0'],
+    },
+    {
+      name: 'the second leaf of a spread, by its head',
+      props: { page: 3 },
+      width: LANDSCAPE,
+      expected: ['loaded 2', 'change 2'],
+    },
+  ])('what opening reports for $name', ({ props, width, expected }) => {
+    blockWidth = width ?? PORTRAIT;
+    for (const strict of [false, true]) {
+      const { events, handlers } = log();
+      const book = (
+        <HTMLFlipBook {...base} {...handlers} {...props}>
+          {leaves(6)}
+        </HTMLFlipBook>
+      );
+      const view = render(strict ? <StrictMode>{book}</StrictMode> : book);
+      expect({ strict, events }).toEqual({ strict, events: expected });
+      view.unmount();
+    }
+  });
+
+  test('a book moved to another `page` while it was empty reports that page, 0 included', () => {
+    const { events, handlers } = log();
+    const ui = (page: number, count: number) => (
+      <HTMLFlipBook {...base} {...handlers} page={page}>
+        {leaves(count)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui(2, 6));
+    view.rerender(ui(2, 0));
+    view.rerender(ui(0, 0));
+    events.length = 0;
+    view.rerender(ui(0, 6));
+    expect(events).toEqual(['change 0']);
+
+    // Emptied at page 0 this time, not 2.
+    view.rerender(ui(0, 0));
+    view.rerender(ui(2, 6));
+    expect(events).toEqual(['change 0', 'change 2']);
+  });
+
+  test.each([
+    { name: 'portrait', width: PORTRAIT, opened: 3 },
+    { name: 'landscape', width: LANDSCAPE, opened: 2 },
+  ])('feeding the opening page back into `page` settles, in $name', ({ width, opened }) => {
+    blockWidth = width;
+    // The cap is the test's own, so that a regression fails instead of hanging.
+    const CAP = 20;
+    const ref = newRef();
+    const seen: number[] = [];
+    let state = -1;
+    function App() {
+      const [page, setPage] = useState(3);
+      state = page;
+      return (
+        <HTMLFlipBook
+          {...base}
+          ref={ref}
+          page={page}
+          onPageChange={(book) => {
+            seen.push(book.page);
+            if (seen.length < CAP) setPage(book.page);
+          }}
+        >
+          {leaves(6)}
+        </HTMLFlipBook>
+      );
+    }
+    render(<App />);
+    expect({ seen, state, index: indexOf(ref) }).toEqual({
+      seen: [opened],
+      state: opened,
+      index: opened,
+    });
+  });
+
+  test('the opening page change carries the whole book, as it is by then', () => {
+    const snapshots: unknown[] = [];
+    render(
+      <HTMLFlipBook {...base} page={3} onPageChange={(book) => snapshots.push(book)}>
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    expect(snapshots).toEqual([
+      { page: 3, pageCount: 6, orientation: 'portrait', visiblePages: [3] },
+    ]);
+  });
+
+  test('a listener that turns away and back leaves nothing of the opening to report', () => {
+    const ref = newRef();
+    const { events, handlers } = log();
+    render(
+      <HTMLFlipBook
+        {...base}
+        {...handlers}
+        ref={ref}
+        page={4}
+        onReady={() => {
+          ref.current!.turnToPage(1);
+          ref.current!.turnToPage(4);
+        }}
+      >
+        {leaves(6)}
+      </HTMLFlipBook>,
+    );
+    expect(events).toEqual(['change 1', 'change 4', 'loaded 4']);
   });
 
   test('a listener told of the opening may turn the book, and the rest reports that', () => {
@@ -444,11 +573,13 @@ describe('where a book opens', () => {
         page={4}
         onLoaded={() => engineOf(ref).updateFromHtml([document.createElement('div')])}
         onPagesChanged={(book) => events.push(`pages ${book.pageCount}`)}
+        onPageChange={(book) => events.push(`change ${book.page}`)}
       >
         {leaves(6)}
       </HTMLFlipBook>,
     );
-    expect(events).toEqual(['pages 1']);
+    // 'change 0' is that load itself: the only page left is not page 4.
+    expect(events).toEqual(['change 0', 'pages 1']);
   });
 
   test('a book shown again by `<Activity>` is announced again, at the page it was on', () => {
@@ -477,6 +608,37 @@ describe('where a book opens', () => {
     expect(events).toEqual(['ready 3', 'loaded 3', 'pages 3']);
   });
 
+  test('a controlled book shown again reports its page as on any mount', () => {
+    const { events, handlers } = log();
+    const ui = (mode: 'visible' | 'hidden') => (
+      <Activity mode={mode}>
+        <HTMLFlipBook {...base} {...handlers} page={3}>
+          {leaves(6)}
+        </HTMLFlipBook>
+      </Activity>
+    );
+    const view = render(ui('visible'));
+    events.length = 0;
+    view.rerender(ui('hidden'));
+    view.rerender(ui('visible'));
+    expect(events).toEqual(['loaded 3', 'change 3']);
+  });
+
+  test('a controlled book emptied before a rebuild reports its page as on any mount', () => {
+    const { events, handlers } = log();
+    const ui = (count: number, hardCovers: boolean) => (
+      <HTMLFlipBook {...base} {...handlers} page={2} hardCovers={hardCovers}>
+        {leaves(count)}
+      </HTMLFlipBook>
+    );
+    const view = render(ui(6, false));
+    view.rerender(ui(0, false));
+    events.length = 0;
+    view.rerender(ui(0, true));
+    view.rerender(ui(6, true));
+    expect(events).toEqual(['loaded 2', 'change 2']);
+  });
+
   test('a listener told of the opening may destroy the book', () => {
     const ref = newRef();
     const events: string[] = [];
@@ -488,6 +650,7 @@ describe('where a book opens', () => {
         onReady={() => ref.current!.pageFlip()!.destroy()}
         onLoaded={() => events.push('loaded')}
         onPagesChanged={(book) => events.push(`pages ${book.pageCount}`)}
+        onPageChange={(book) => events.push(`change ${book.page}`)}
       >
         {leaves(6)}
       </HTMLFlipBook>,
@@ -762,7 +925,7 @@ describe('which children are pages', () => {
 
       expect([indexOf(ref), engineOf(ref).isAnimating()]).toEqual([4, false]);
       // The book was announced when it first had pages. This is a change of them.
-      expect(events).toEqual(['pages 6 at 4']);
+      expect(events).toEqual(['pages 6 at 4', 'change 4']);
     });
   });
 

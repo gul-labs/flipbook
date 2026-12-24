@@ -129,7 +129,8 @@ export type HTMLFlipBookProps = {
   /**
    * Controlled page index. Genuinely controlled: the binding re-asserts it when
    * the ENGINE moves, so `page` without `onPageChange` is a locked book. A book
-   * mounts already open at `page`; `onPageChange` does not fire for that.
+   * mounts already open at `page`. `onPageChange` reports that once, after
+   * `onLoaded`, unless it is where the book would have opened without `page`.
    */
   page?: number;
   /**
