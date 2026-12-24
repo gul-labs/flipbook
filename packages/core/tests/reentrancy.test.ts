@@ -14,6 +14,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PageFlip } from '@gullabs/flipbook-core';
 
+import { sizeElement } from './html-book-fixture';
+
 type Callback = (label: string) => void;
 let onCallback: Callback | null = null;
 
@@ -149,6 +151,14 @@ const operations: Record<
     run: ({ book }) => (book.userMove(corner(book, 'right'), false), settle()),
   },
   jump: { run: ({ book }) => (book.turnToPage(4), settle()) },
+  'cancel of a turn forward': {
+    prepare: ({ book }) => (book.flipNext(), settle(2)),
+    run: ({ book }) => (book.cancelTurn(), settle()),
+  },
+  'cancel of a turn back': {
+    prepare: ({ book }) => (book.flipPrev(), settle(2)),
+    run: ({ book }) => (book.cancelTurn(), settle()),
+  },
 };
 for (const name of [
   'load of other pages',
@@ -517,4 +527,64 @@ test('a page that asks while clear() is at work finds the book empty', () => {
   s.book.clear();
   expect(seen).toEqual([0, false, false]);
   expect(faults(s, [])).toEqual([]);
+});
+
+test.each(['old0', 'old1'])(
+  'a turn %s cancels while it is made hard leaves its page soft',
+  (from) => {
+    const s = stage(...landscape, true);
+    // The spread beside the cover, whose other side is hard.
+    expect(s.book.getCurrentPageIndex()).toBe(1);
+    let cancelled: boolean | undefined;
+    once(`${from} class`, () => {
+      cancelled = s.book.cancelTurn();
+    });
+    expect(s.book.flipPrev()).toBe(false);
+    expect(cancelled).toBe(true);
+    settle();
+    expect(s.pages[1]?.className).toContain('--soft');
+    expect(s.pages[1]?.className).not.toContain('--hard');
+    s.book.updateSettings({ usePortrait: true });
+    sizeElement(s.book.getBlockElement(), 300, 300);
+    s.book.update();
+    settle();
+    expect(s.book.getOrientation()).toBe('portrait');
+    s.book.turnToPage(1);
+    expect(s.book.flipNext()).toBe(true);
+    settle(2);
+    expect(s.host.querySelectorAll('[data-stf-clone]')).toHaveLength(1);
+    expect(s.pages[1]?.style.transform).not.toContain('rotateY');
+  },
+);
+
+test('pages loaded from the class of a last page that stands alone are all shown', () => {
+  const s = stage(...landscape, true);
+  const newer = plain(4);
+  once('old5 class', () => s.book.loadFromHTML(newer));
+  s.book.turnToPage(5);
+  settle();
+  expect(faults(s, newer)).toEqual([]);
+});
+
+test('a turn made while a cancelled one is undone keeps its hard pages', () => {
+  const s = stage(...landscape, true);
+  expect(s.book.flipPrev()).toBe(true);
+  settle(2);
+  const hard = () => s.pages.slice(0, 2).map((page) => page.classList.contains('--hard'));
+  expect(hard()).toEqual([true, true]);
+  let inner: boolean | undefined;
+  onCallback = (label) => {
+    // The first of the two gets its own density back.
+    if (label !== 'old0 class' || s.pages[0]?.classList.contains('--hard')) return;
+    onCallback = null;
+    inner = s.book.flipPrev();
+  };
+  s.book.cancelTurn();
+  expect(inner).toBe(true);
+  settle(2);
+  expect(s.book.getState()).toBe('flipping');
+  expect(hard()).toEqual([true, true]);
+  settle();
+  expect(hard()).toEqual([true, false]);
+  expect(faults(s, null)).toEqual([]);
 });

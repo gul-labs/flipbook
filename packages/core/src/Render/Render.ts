@@ -1036,7 +1036,10 @@ export class Render {
     // `lastShown` (cancelled before its first frame) is still cleaned. The
     // sweep never asks the live collection — required because `PageFlip.clear()`
     // destroys the collection before `releasePages` → here.
-    this.sweepShownSet();
+    //
+    // Collected before, and swept last: taking a class off a page can run its own
+    // code, and what that puts on screen is not ours to drop.
+    const victims = this.collectShownSet();
 
     this.flippingPage = null;
     this.bottomPage = null;
@@ -1047,6 +1050,8 @@ export class Render {
     // NEXT fold. Every other piece of per-turn state is dropped here; this one
     // was simply missed.
     this.pageRect = null;
+
+    this.sweepShownSet(victims);
   }
 
   /**
@@ -1057,9 +1062,11 @@ export class Render {
    * flipping/bottom references.
    */
   public releasePages(): void {
-    this.cancelAnimation();
+    // Swept with the rest, by `cancelAnimation`.
+    this.lastShown = this.collectShownSet();
     this.leftPage = null;
     this.rightPage = null;
+    this.cancelAnimation();
   }
 
   /**
@@ -1636,14 +1643,8 @@ export class Render {
    * `lastShown` plus the current page slots — never the live collection.
    * Not per-frame.
    */
-  private sweepShownSet(): void {
-    const victims = new Set(this.lastShown);
-    for (const page of [this.leftPage, this.rightPage, this.flippingPage, this.bottomPage]) {
-      if (page === null) continue;
-      victims.add(page);
-      const owner = page.getCopyOwner();
-      if (owner !== null) victims.add(owner);
-    }
+  private sweepShownSet(victims = this.collectShownSet()): void {
+    this.lastShown.clear();
 
     for (const page of victims) {
       removeClass(page.getElement(), '--shown');
@@ -1657,8 +1658,19 @@ export class Render {
         page.hideTemporaryCopy();
       }
     }
+  }
 
-    this.lastShown.clear();
+  /** The pages {@link sweepShownSet} has to clean. */
+  private collectShownSet(): Set<Page> {
+    const victims = new Set(this.lastShown);
+    for (const page of [this.leftPage, this.rightPage, this.flippingPage, this.bottomPage]) {
+      if (page === null) continue;
+      victims.add(page);
+      const owner = page.getCopyOwner();
+      if (owner !== null) victims.add(owner);
+    }
+
+    return victims;
   }
 }
 

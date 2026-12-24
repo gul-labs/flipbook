@@ -289,7 +289,7 @@ describe('applyEngineStyle memoization (B3.1)', () => {
     expect(leaf.style.width).not.toBe('');
   });
 
-  test('setDrawingDensity restamps on the next draw', () => {
+  test('setDensity restamps on the next draw', () => {
     const { book } = landscape10();
     drawFrame(book);
 
@@ -297,6 +297,19 @@ describe('applyEngineStyle memoization (B3.1)', () => {
     const el = page.getElement();
     // Corrupt the memo path: clear a property the next soft simpleDraw must
     // rewrite. Without invalidateDrawCache the memo would skip and leave it gone.
+    el.style.removeProperty('width');
+    page.setDensity(PageDensity.SOFT);
+    drawFrame(book);
+
+    expect(el.style.width).not.toBe('');
+  });
+
+  test('setDrawingDensity restamps on the next draw', () => {
+    const { book } = landscape10();
+    drawFrame(book);
+
+    const page = testCollection(book).getPage(1);
+    const el = page.getElement();
     el.style.removeProperty('width');
     page.setDrawingDensity(PageDensity.SOFT);
     drawFrame(book);

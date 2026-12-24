@@ -14,7 +14,8 @@ All notable changes to this monorepo will be documented in this file.
 - **Mouse on a corner, finger elsewhere.** A touch drag folded the page the mouse was resting on. It now folds the page you touch.
 - **Portrait turns** showed scrolled content back at the top, and a `<select>` at its first choice, while the page moved. Both now look as they do on the page, in every browser. What cannot be copied is left as your markup has it; it never stops the turn. CSS animations still start again in the moving copy.
 - **Fast drags** that crossed the middle of the book before the browser reported a move folded the page on the other side. A drag now folds the page it was pressed on.
-- **Tab and screen-reader order** follows the page order after `updateFromHtml`. Pages new to the book are put in their place in every browser. Pages that were in the book already and change places are moved in browsers with `moveBefore` (Chromium), without reloading iframes or losing focus. Safari does not have it: after an update that changes the order of such pages, the book shows and turns the new order, but Tab and screen readers do not follow it, and pages added by the same update can be out of place for them too.
+- **Tab and screen-reader order** after `updateFromHtml`. In browsers with `moveBefore` (Chromium) it always follows the page order, without reloading iframes or losing focus. In browsers without it (Safari) it does when an update only adds or removes pages. When an update there changes the order of pages that stay in the book, the book shows and turns the new order, but Tab and screen readers do not follow it, and pages added by the same update can be out of place for them too.
+- **Pages handed back during a turn.** `clear()` or `destroy()` while a page turned beside a hard one left the engine's `--hard` or `--soft` class on it. Pages now come back without it, and with a `--soft` or `--hard` of your own.
 - **Books in a shadow root or an iframe** get their styles without extra setup, and buttons, links and video in a book in an iframe work as in any other book.
 
 ### Fixed — React binding
@@ -26,7 +27,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **69.61 kB raw / 17.96 kB brotli / 20.19 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 2.1 kB raw and 0.80 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
+- The HTML engine is **71.11 kB raw / 18.21 kB brotli / 20.54 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 3.6 kB raw and 1.05 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **72 / 18.4 / 20.8 kB**, approved by the owner.
 
 ## 3.2.3
 

@@ -17,7 +17,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | Section                  | May reopen locked surface?          |
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1 only                          |
+| Known defects            | FB-D1, FB-D15                       |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -106,6 +106,13 @@ Each was reproduced with an executed probe. The open ones need a design decision
       `flipPrev`** reaches the caller. (2026-12-23)
 - [x] **FB-D14 A fast flick took its direction from the first move, not the
       press.** A drag now goes the way it was pressed. (2026-12-23)
+- [ ] **FB-D15 Media in the fold copy is paired by position in a list.** When a
+      custom element adds a `<video>` (or another embed) to itself while the page
+      is cloned, every later embed in the copy gets the picture of the one before
+      it, and the last one stays a live player for the turn
+      (`packages/core/src/Page/Page.ts:822`, `freezeCloneMedia`). The same in
+      3.2.3. Scroll offsets and `<select>` choices are paired by tree position
+      (`copyOf`), which is the likely fix. (2026-12-24)
 
 ---
 

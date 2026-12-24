@@ -129,27 +129,21 @@ export class PageCollection {
    */
   public load(): void {
     const generation = this.app[LOAD_GENERATION];
-    const pages: Page[] = [];
-    const last = this.pagesElement.length - 1;
 
-    for (const [i, pageElement] of Array.from(this.pagesElement).entries()) {
-      // NF3. A book with covers has two, first and last, whatever the page count.
-      // See `createSpread`. Decided here, so that a page is written to once.
-      const isCover = this.isShowCover && (i === 0 || i === last);
+    for (const pageElement of this.pagesElement) {
       const page = new Page(
         this.render,
         pageElement,
-        isCover || pageElement.dataset['density'] === 'hard' ? PageDensity.HARD : PageDensity.SOFT,
+        pageElement.dataset['density'] === 'hard' ? PageDensity.HARD : PageDensity.SOFT,
       );
 
       page.load();
-      pages.push(page);
       // The class a page gets runs its `attributeChangedCallback`. One that
       // loads other pages has replaced this load.
       if (this.app[LOAD_GENERATION] !== generation) return;
+      this.pages.push(page);
     }
 
-    this.pages = pages;
     this.createSpread();
   }
 
@@ -198,13 +192,17 @@ export class PageCollection {
 
     let start = 0;
     if (this.isShowCover) {
+      const generation = this.app[LOAD_GENERATION];
+      at(this.pages, 0).setDensity(PageDensity.HARD);
+      // As in `load`: that wrote a class.
+      if (this.app[LOAD_GENERATION] !== generation) return;
       this.landscapeSpread.push([start]);
       start++;
     }
 
     // B2. A cover book's LAST leaf is reserved out of the pairing loop so it
     // gets a spread of its own — "first and last leaves are hard and shown
-    // alone" is the setting's contract, and NF3 hardens it (in `load`).
+    // alone" is the setting's contract, and NF3 already hardens it below.
     // Before this, a 5-leaf cover book paired it: [0] [1,2] [3,4] — a hard
     // back cover drawn beside leaf 3. Gated on `isShowCover` exactly like
     // NF3: singling a cover-less book's last leaf would change every photo
@@ -235,7 +233,7 @@ export class PageCollection {
         // So the inference is gated on the one thing that makes a hard terminal
         // leaf mean something: the book said it has covers. `showCover: false`
         // is a statement that it does not, and the engine must not invent one.
-        // A `showCover` book's terminal leaf is hard, unconditionally
+        // A `showCover` book's terminal leaf is hardened below, unconditionally
         // — see NF3. Nothing to do here.
       }
     }
@@ -264,12 +262,14 @@ export class PageCollection {
     // `length > 1` guards the one-page book: page 0 is already the front cover,
     // and it must not be re-hardened as its own back cover — harmless today,
     // but it would make the two rules read as though they could disagree.
-    // `load` applies this rule, before a page is first written to.
-    //
     // B2, second half: the leaf reserved out of the pairing loop above gets
-    // its own spread here.
+    // its own spread here, exactly where its density is settled.
     if (end < this.pages.length) {
       this.landscapeSpread.push([this.pages.length - 1]);
+    }
+
+    if (this.isShowCover && this.pages.length > 1) {
+      at(this.pages, this.pages.length - 1).setDensity(PageDensity.HARD);
     }
   }
 
@@ -567,11 +567,17 @@ export class PageCollection {
     // `updateSettings({ direction })` must take effect on the next draw.
     const rtl = this.app.getSettings().readingDirection === 'rtl';
 
-    const head = at(this.pages, headIdx);
-    const tail = spread.length === 2 ? at(this.pages, at(spread, 1)) : null;
-    let headOnLeft = tail !== null && !rtl;
+    if (spread.length === 2) {
+      const tailIdx = at(spread, 1);
+      const head = at(this.pages, headIdx);
+      const tail = at(this.pages, tailIdx);
 
-    if (tail === null && this.render.getOrientation() === Orientation.LANDSCAPE) {
+      this.render.setLeftPage(rtl ? tail : head);
+      // The class the page just got can run its own code. If that loaded other
+      // pages, this collection is empty and the newer one is on screen.
+      if (this.pages.length === 0) return;
+      this.render.setRightPage(rtl ? head : tail);
+    } else if (this.render.getOrientation() === Orientation.LANDSCAPE) {
       // A landscape spread holding one leaf is either the front cover — which
       // sits to the RIGHT of the spine, with nothing to its left — or the last
       // leaf of the book, which sits to the left.
@@ -589,12 +595,17 @@ export class PageCollection {
       // would be unreachable code with an invented default. Every other book is
       // untouched — the two tests cannot both hold once there is more than one
       // page.
+      const lone = at(this.pages, headIdx);
       const isTail = headIdx === this.pages.length - 1 && !(this.isShowCover && headIdx === 0);
 
       // The tail sits away from the spine and the cover sits against it, so
       // mirroring the binding side mirrors both — a straight inversion of the
       // tie-break above, not a second rule.
-      headOnLeft = rtl !== isTail;
+      const onLeft = rtl ? !isTail : isTail;
+
+      this.render.setLeftPage(onLeft ? lone : null);
+      if (this.pages.length === 0) return;
+      this.render.setRightPage(onLeft ? null : lone);
     } else {
       // PORTRAIT DOES NOT MIRROR, and this is the trap in "just swap the
       // branches when rtl".
@@ -610,13 +621,9 @@ export class PageCollection {
       // handled: `getFoldRect` re-anchors on geometric BACK, so an RTL forward
       // turn pivots about the leaf's right edge — exactly where the spine is in
       // a right-bound portrait book.
+      this.render.setLeftPage(null);
+      this.render.setRightPage(at(this.pages, headIdx));
     }
-
-    this.render.setLeftPage(headOnLeft ? head : tail);
-    // The class the page just got can run its own code. If that loaded other
-    // pages, this collection is empty and the newer one is on screen.
-    if (this.pages.length === 0) return;
-    this.render.setRightPage(headOnLeft ? tail : head);
 
     // Unchanged, and it must be: the spread HEAD is the first page read, in
     // both readings. "Page 5" means the same page whichever way the book binds,

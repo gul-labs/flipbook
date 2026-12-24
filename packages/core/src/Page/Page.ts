@@ -114,11 +114,13 @@ export class Page {
   private orientation: PageOrientation = PageOrientation.RIGHT;
 
   /** Density at creation */
-  private readonly createdDensity: PageDensity;
+  private createdDensity: PageDensity;
   /** Density at the time of rendering (Depends on neighboring pages) */
   private nowDrawingDensity: PageDensity;
 
-  /** The host's element; one of our own after {@link dispose}. */
+  /** The host's element. */
+  private readonly leaf: HTMLElement;
+  /** What this page writes to: `leaf`, or one of our own after {@link dispose}. */
   private element: HTMLElement;
   private copiedElement: HTMLElement | null = null;
 
@@ -169,7 +171,9 @@ export class Page {
 
     this.render = render;
 
+    this.leaf = element;
     this.element = element;
+    // One write: it can run the page's own code, and that may hand the page back.
     element.classList.add('stf__item', `--${density}`);
   }
 
@@ -246,7 +250,7 @@ export class Page {
       const controls = 'input,select,textarea,button,details';
       if (copied.matches(controls)) copied.removeAttribute('name');
       for (const control of copied.querySelectorAll(controls)) {
-        control.removeAttribute('name');
+        Element.prototype.removeAttribute.call(control, 'name');
       }
 
       parent.appendChild(copied);
@@ -456,8 +460,7 @@ export class Page {
       return;
     }
 
-    // Clear only what the engine itself may have written on an earlier frame.
-    const next = new Map<string, string>(ENGINE_STYLE_PROPS.map((property) => [property, '']));
+    const next = new Map<string, string>();
 
     for (const declaration of css.split(';')) {
       const colon = declaration.indexOf(':');
@@ -466,6 +469,16 @@ export class Page {
       const property = declaration.slice(0, colon).trim();
       if (property !== '') next.set(property, declaration.slice(colon + 1).trim());
     }
+
+    // `this.element` anew for each write: one can run the page's own code, and
+    // after that it may be another element. See `dispose`.
+    //
+    // Clear only what the engine itself may have written on an earlier frame.
+    for (const property of ENGINE_STYLE_PROPS) {
+      if (!next.has(property)) this.element.style.removeProperty(property);
+    }
+
+    for (const [property, value] of next) this.element.style.setProperty(property, value);
 
     // The BACKGROUND is applied separately, never through the parsed string.
     //
@@ -506,16 +519,12 @@ export class Page {
     // defeat the per-frame write budget on every cache hit.
     if (background !== undefined) {
       const fill = foldFill(background);
-      next.set('--stf-paper', fill);
-      next.set('background-color', '#fff');
-      next.set('background-image', 'linear-gradient(var(--stf-paper,#fff),var(--stf-paper,#fff))');
-    }
-
-    // `this.element` anew each time: a write can run the page's own code, and after
-    // that it may be another element. See `dispose`.
-    for (const [property, value] of next) {
-      if (value) this.element.style.setProperty(property, value);
-      else this.element.style.removeProperty(property);
+      this.element.style.setProperty('--stf-paper', fill);
+      this.element.style.setProperty('background-color', '#fff');
+      this.element.style.setProperty(
+        'background-image',
+        'linear-gradient(var(--stf-paper,#fff),var(--stf-paper,#fff))',
+      );
     }
 
     this.lastEngineCss = css;
@@ -538,7 +547,7 @@ export class Page {
   }
 
   public getElement(): HTMLElement {
-    return this.element;
+    return this.leaf;
   }
 
   /**
@@ -572,13 +581,43 @@ export class Page {
    * @param {PageDensity}  density
    */
   public setDrawingDensity(density: PageDensity): void {
-    this.element.classList.remove('--soft', '--hard');
-    this.element.classList.add(`--${density}`);
-
     this.nowDrawingDensity = density;
+    this.element.classList.remove('--soft', '--hard');
+    // That can run the page's own code. If it ended the turn this is for, the
+    // density is back to what it was and has to stay so.
+    if (this.nowDrawingDensity !== density) return;
+    this.element.classList.add(`--${density}`);
     this.invalidateDrawCache();
   }
 
+  /**
+   * NF1. The class follows the density, and it only did for ONE of the two
+   * setters.
+   *
+   * `setDrawingDensity` above syncs it; `setDensity` — which writes the page's
+   * PERMANENT density and is what `PageCollection.createSpread` calls to make a
+   * cover hard — did not. So an engine-inferred cover ended up
+   * `getDensity() === 'hard'` while its element still read
+   * `class="stf__item --soft"`. Consumer CSS written against `.stf__item.--hard`
+   * therefore never matched a cover, and `--soft` matched a leaf the engine
+   * draws through `drawHard` — the class asserted the opposite of the truth.
+   *
+   * Safe to overwrite, because this class is engine OUTPUT and not input: the
+   * density a consumer DECLARES is `data-density="hard"`, which
+   * `PageCollection.load` reads, and nothing anywhere reads `--hard` back.
+   * A consumer who styles against it is reading a value the engine publishes,
+   * so publishing the true one is the fix rather than the risk.
+   *
+   * It is also only safe to do now. Until `updateFromHtml` was reordered to
+   * adopt before loading (NF2), `UI.adopt` snapshotted its "pre-existing
+   * engine classes" AFTER the engine had already stamped them — so a class
+   * written here would have been recorded as the consumer's and left behind on
+   * their element forever.
+   */
+  public setDensity(density: PageDensity): void {
+    this.createdDensity = density;
+    this.setDrawingDensity(density);
+  }
   /**
    * Set page position
    *
@@ -657,8 +696,13 @@ export class Page {
   public dispose(): void {
     const { element } = this;
     this.element = engineDiv('item');
+    // A turn that is still running may have drawn this page hard, and the class it
+    // took off for that may be the host's own. One write, after the swap: it can
+    // run the page's own code, and nothing may follow it.
+    if (this.nowDrawingDensity !== this.createdDensity) {
+      element.classList.replace(`--${this.nowDrawingDensity}`, `--${this.createdDensity}`);
+    }
     this.hideTemporaryCopy();
-    removeClass(element, '--shown');
   }
 }
 
@@ -700,11 +744,11 @@ function copyLiveState(original: HTMLElement, clone: HTMLElement): Array<() => v
   // Every element of the page, as the turn starts: do little for each, and look
   // for the copy only when there is something to bring over.
   for (const source of [original, ...original.querySelectorAll('*')]) {
-    const { scrollLeft: left, scrollTop: top } = source;
-    const isSelect = isHtml(source, 'select');
-    if (!left && !top && !isSelect) continue;
-
     try {
+      const { scrollLeft: left, scrollTop: top } = source;
+      const isSelect = isHtml(source, 'select');
+      if (!left && !top && !isSelect) continue;
+
       const copy = copyOf(source, original, clone);
       if (!copy) continue;
 
@@ -734,7 +778,8 @@ function copyLiveState(original: HTMLElement, clone: HTMLElement): Array<() => v
         });
       }
     } catch {
-      // A form's fields shadow its own members (`<input name="parentElement">`).
+      // A form's fields shadow its own members (`<input name="parentElement">`),
+      // and a custom element can throw from any of them.
       // One element shown as its markup has it is better than no turn.
     }
   }
@@ -761,18 +806,26 @@ const LIVE_EMBEDS = 'video,audio,iframe,embed,object';
  * Never touches the original: no `currentTime`, `pause`, or `load`.
  */
 function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElement {
+  if (isHtml(original, LIVE_EMBEDS)) {
+    silence(clone);
+    return stillOf(original);
+  }
+
   const embeds = (root: HTMLElement): HTMLElement[] =>
-    [root, ...root.querySelectorAll<HTMLElement>('*')].filter((el) => isHtml(el, LIVE_EMBEDS));
+    Array.from(root.querySelectorAll<HTMLElement>(LIVE_EMBEDS)).filter((el) =>
+      isHtml(el, LIVE_EMBEDS),
+    );
+  const sources = embeds(original);
   const copies = embeds(clone);
 
-  for (const [i, source] of embeds(original).entries()) {
+  for (let i = 0; i < sources.length; i++) {
+    const source = sources[i];
     const copy = copies[i];
-    if (copy === undefined) continue;
+    if (source === undefined || copy === undefined) continue;
 
     silence(copy);
-    const still = stillOf(source);
-    if (copy === clone) return still;
-    copy.replaceWith(still);
+    // Past the element's own members, like `isHtml`: it has to go.
+    Element.prototype.replaceWith.call(copy, stillOf(source));
   }
   return clone;
 }
@@ -784,18 +837,34 @@ function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElemen
  * no room).
  */
 function stillOf(source: HTMLElement): HTMLElement {
-  return source.matches('video') ? frameOf(source) : standIn(source, 'div', 'data-stf-embed');
+  // An element with members of its own (a customized `<video is>`) can throw from
+  // any of them. A box without the picture is better than no turn, and so is one
+  // without the style.
+  try {
+    if (isHtml(source, 'video')) return frameOf(source as HTMLVideoElement);
+  } catch {
+    // The box below.
+  }
+  try {
+    return standIn(source, 'div', 'data-stf-embed');
+  } catch {
+    const box = document.createElement('div');
+    box.setAttribute('data-stf-embed', '');
+    return box;
+  }
 }
 
-/**
- * Abort the load the copied `src` of a player started, and keep it from playing.
- * The other embeds have no `load`, and are about to be replaced anyway.
- */
+/** Abort the load the copied `src` started, and keep the copy from playing. */
 function silence(copy: HTMLElement): void {
-  copy.removeAttribute('autoplay');
-  copy.removeAttribute('src');
-  for (const source of Array.from(copy.querySelectorAll('source'))) source.remove();
-  (copy as Partial<HTMLMediaElement>).load?.();
+  if (!isHtml(copy, 'video,audio')) return;
+  try {
+    copy.removeAttribute('autoplay');
+    copy.removeAttribute('src');
+    for (const source of Array.from(copy.querySelectorAll('source'))) source.remove();
+    (copy as HTMLMediaElement).load();
+  } catch {
+    // As in `stillOf`. It is about to be replaced either way.
+  }
 }
 
 /**

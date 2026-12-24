@@ -878,6 +878,8 @@ describe('FB-D6 no page content stops a turn', () => {
     ['svg', 'http://www.w3.org/2000/svg'],
     ['math', 'http://www.w3.org/1998/Math/MathML'],
     ['none', null],
+    // Ends like the HTML one.
+    ['xml', 'urn:custom/xhtml'],
   ] as const) {
     test.each(embeds)(`<%s> of the ${language} namespace is not the HTML element`, (tag) => {
       const copy = turn('<p>x</p>', (page) => {
@@ -938,6 +940,137 @@ describe('FB-D6 no page content stops a turn', () => {
     expect(copy.querySelector('select')?.selectedIndex).toBe(1);
     expect(copy.querySelector('i')?.scrollTop).toBe(9);
   });
+
+  // What the engine reads of, or calls on, an embed and its copy.
+  test.each([
+    ['video', 'played'],
+    ['video', 'currentTime'],
+    ['video', 'poster'],
+    ['video', 'readyState'],
+    ['video', 'videoWidth'],
+    ['video', 'load'],
+    ['video', 'attributes'],
+    ['video', 'querySelectorAll'],
+    ['video', 'removeAttribute'],
+    ['video', 'replaceWith'],
+    ['video', 'namespaceURI'],
+    ['video', 'matches'],
+    ['video', 'scrollLeft'],
+    ['audio', 'load'],
+    ['audio', 'attributes'],
+    ['iframe', 'attributes'],
+    ['iframe', 'replaceWith'],
+    ['object', 'scrollTop'],
+    ['select', 'selectedIndex'],
+    ['select', 'removeAttribute'],
+  ])('a <%s> whose own %s throws', (tag, name) => {
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const is = `throws-${tag}-${name.toLowerCase()}`;
+    const Base = document.createElement(tag).constructor as typeof HTMLElement;
+    const read = vi.fn();
+    customElements.define(
+      is,
+      class extends Base {
+        constructor() {
+          super();
+          Object.defineProperty(this, name, {
+            get: () => {
+              read();
+              throw new Error(name);
+            },
+          });
+        }
+      },
+      { extends: tag },
+    );
+    const copy = turn(
+      `<${tag} is="${is}" id="odd" poster="p.png"></${tag}><video id="fine"></video><p>x</p>`,
+      (page) => {
+        (page.querySelector('p') as HTMLElement).scrollTop = 9;
+      },
+    );
+    // Never a second player or document, and what is beside it is as usual.
+    if (tag !== 'select') {
+      expect(copy.querySelector(tag)).toBeNull();
+      expect(copy.querySelectorAll('[data-stf-embed], [data-stf-frame]')).toHaveLength(2);
+    }
+    expect(copy.querySelector('canvas#fine')).not.toBeNull();
+    expect(copy.querySelector('p')?.scrollTop).toBe(9);
+    expect(customElements.get(is)).toBeDefined();
+    if (['played', 'attributes', 'selectedIndex'].includes(name)) expect(read).toHaveBeenCalled();
+  });
+});
+
+describe('ordinary pages are written to as in 3.2.3', () => {
+  const names = (pages: Iterable<Element>): string[] =>
+    Array.from(pages, (page) => [...page.classList].sort().join(' '));
+
+  test('a cover that an update makes of an inner page loses the soft class', () => {
+    const { book, pages } = makeBook({ pageCount: 5, hardCovers: true });
+    const [a, b, c, d, e] = pages as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    book.updateFromHtml([c, b, a, d, e]);
+    expect([c, e].map((page) => page.classList.contains('--soft'))).toEqual([false, false]);
+    expect([c, e].map((page) => page.classList.contains('--hard'))).toEqual([true, true]);
+  });
+
+  const own = '--hard --left --right --shown --simple --soft stf__item';
+  const releases: Record<string, (book: PageFlip, pages: HTMLElement[]) => void> = {
+    update: (book, pages) => book.updateFromHtml(pages.slice(0, 2)),
+    reload: (book, pages) => book.loadFromHTML(pages.slice(0, 2)),
+    clear: (book) => book.clear(),
+    destroy: (book) => book.destroy(),
+  };
+  for (const [name, release] of Object.entries(releases)) {
+    test(`${name}: a page that was never on screen keeps the host's class and style`, () => {
+      const { host, book } = unloaded();
+      for (const engineClass of own.split(' ')) {
+        const pages = makePages(8);
+        const last = pages[7] as HTMLElement;
+        last.className = `mine ${engineClass}`;
+        last.style.cssText = 'color: red; z-index: 3; transform: scale(2);';
+        const css = last.style.cssText;
+        host.append(...pages);
+        const one = new PageFlip(host, { width: 200, height: 300, sizing: 'fixed' });
+        one.loadFromHTML(pages);
+        release(one, pages);
+        expect([last.className, last.style.cssText]).toEqual([`mine ${engineClass}`, css]);
+        one.destroy();
+      }
+      expect(book.isDestroyed()).toBe(false);
+    });
+
+    test(`${name}, during a turn that draws a soft page hard`, () => {
+      const { host, book } = unloaded({ usePortrait: false });
+      book.destroy();
+      const pages = makePages(6);
+      host.append(...pages);
+      (pages[2] as HTMLElement).className = 'mine --soft';
+      const one = new PageFlip(host, {
+        width: 200,
+        height: 300,
+        sizing: 'fixed',
+        usePortrait: false,
+        flippingTime: 400,
+        respectReducedMotion: false,
+        hardCovers: true,
+      });
+      cleanups.push(() => one.destroy());
+      (pages[3] as HTMLElement).dataset['density'] = 'hard';
+      one.loadFromHTML(pages);
+      one.turnToPage(1);
+      expect(one.flipNext()).toBe(true);
+      expect(pages[2]?.className).toContain('--hard');
+      const kept = name === 'update' || name === 'reload' ? 2 : 0;
+      release(one, pages);
+      expect(names(pages.slice(Math.max(kept, 2)))).toEqual(['--soft mine', '', '', '']);
+    });
+  }
 });
 
 describe('FB-D5 the DOM follows the page order', () => {

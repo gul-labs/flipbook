@@ -34,14 +34,13 @@ type AdoptedLeaf = {
    */
   cssText: string;
   /**
-   * The engine's class names, without those the leaf ALREADY carried at adoption
-   * time.
+   * Engine class names the leaf ALREADY carried at adoption time.
    *
    * `--left` and `--right` are plausible names for a consumer to use, and this
    * engine adds them. Releasing must not strip a class the consumer brought
-   * with them.
+   * with them, so the ones already present are excluded from the removal.
    */
-  engineClasses: string[];
+  preexistingEngineClasses: string[];
   /**
    * Where the leaf was before it was moved into `.stf__block`.
    *
@@ -379,9 +378,7 @@ export class UI {
     // them still inside deletes the consumer's own DOM: a vanilla book that
     // is destroyed and re-created (hot reload, mode switch, route remount)
     // came back empty. Hand the adopted leaves back first.
-    // (`clear()` moves exactly those, and leaves React's portalled pages and the
-    // render's shadows where it found them.)
-    this.clear();
+    this.releaseNodes();
 
     this.distElement.remove();
     this.wrapper.remove();
@@ -406,6 +403,17 @@ export class UI {
       if (!host.classes.includes(name)) parentElement.classList.remove(name);
     }
     Object.assign(parentElement.style, host.styles);
+  }
+
+  /**
+   * Hand back caller-owned nodes this UI moved into `distElement`, before the
+   * block is removed in `destroy()`.
+   *
+   * `clear()` moves exactly the leaves this UI adopted and leaves everything
+   * else (React's portalled pages, the render's shadows) where it found them.
+   */
+  private releaseNodes(): void {
+    this.clear();
   }
 
   /**
@@ -499,10 +507,13 @@ export class UI {
     const taken = (): boolean => this.adopted.get(item) !== original;
 
     if (taken()) return false;
-    item.classList.remove(...original.engineClasses);
-    if (taken()) return false;
     item.style.cssText = original.cssText;
     if (taken()) return false;
+
+    for (const name of ENGINE_LEAF_CLASSES) {
+      if (!original.preexistingEngineClasses.includes(name)) item.classList.remove(name);
+      if (taken()) return false;
+    }
 
     // Or the entry keeps this UI, and the whole engine behind it, alive for as
     // long as the consumer keeps the page.
@@ -536,7 +547,9 @@ export class UI {
         item,
         inherited ?? {
           cssText: item.style.cssText,
-          engineClasses: ENGINE_LEAF_CLASSES.filter((name) => !item.classList.contains(name)),
+          preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
+            item.classList.contains(name),
+          ),
           // Captured HERE for the same reason the inline style is: after
           // the move below the node's neighbours are the engine's, not the
           // consumer's, and the original position is unrecoverable.
@@ -635,8 +648,19 @@ export class UI {
     // A newer load has bound its own, and `destroy()` wants none.
     if (this.app[LOAD_GENERATION] !== generation) return;
 
-    // No draw cache to bust (B3.1): the caller builds a new `Page` for every leaf.
     this.setHandlers();
+
+    // B3.1: adopt/release may restore consumer cssText or bring a leaf whose
+    // inline styles changed while the engine was not looking. Bust every
+    // leaf memo so the next draw re-stamps (no-op if the collection is empty
+    // mid-updateFromHtml — new Pages start with a fresh cache anyway).
+    if (!this.app.isDestroyed()) {
+      try {
+        this.app[GET_COLLECTION]().invalidateDrawCache();
+      } catch {
+        // NOT_LOADED
+      }
+    }
   }
 
   public update(): void {

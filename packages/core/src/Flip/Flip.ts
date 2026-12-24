@@ -517,8 +517,14 @@ export class Flip {
     // stop re-marking on every later turn.
     if (neighbour === null || flippingPage.getDensity() === neighbour.getDensity()) return;
 
-    this.densityOverrides = [flippingPage, neighbour];
-    for (const page of this.densityOverrides) page.setDrawingDensity(PageDensity.HARD);
+    const { calc } = this;
+    for (const page of [flippingPage, neighbour]) {
+      // Recorded first: the class this writes can run the page's own code. If that
+      // ends the turn, `reset()` has to find the page here.
+      this.densityOverrides.push(page);
+      page.setDrawingDensity(PageDensity.HARD);
+      if (this.calc !== calc) return;
+    }
   }
 
   /**
@@ -1211,8 +1217,13 @@ export class Flip {
 
     // Put back every drawing density this turn overrode. `getDensity()` is the
     // density the page was created with, so this restores rather than freezes.
-    for (const page of this.densityOverrides) page.setDrawingDensity(page.getDensity());
+    const { densityOverrides } = this;
     this.densityOverrides = [];
+    for (const page of densityOverrides) {
+      // Unless a turn that a page began just now, from the class written here, has
+      // overridden it again.
+      if (!this.densityOverrides.includes(page)) page.setDrawingDensity(page.getDensity());
+    }
   }
 
   /**
@@ -1244,7 +1255,11 @@ export class Flip {
     // The destination goes with the turn: the pages it referred to are the ones
     // being replaced.
     this.pendingTarget = null;
+    const generation = this.turnGeneration;
     this.reset();
+    // That wrote classes, which can run a page's own code. A turn begun there is
+    // under way: this is not its end.
+    if (this.turnGeneration !== generation) return;
     this.setState(FlippingState.READ);
   }
 

@@ -282,13 +282,15 @@ export class PageFlip extends EventObject {
     try {
       // May be called before create() finishes wiring render/ui.
       this.render?.stop();
+      // Before the pages are handed back, as in `clear()`: a turn that is still
+      // running may have taken a class off one that is the host's own.
+      this.pages?.destroy();
       this.ui?.destroy();
       // Stopping the loop does not release anything. The collection holds every
       // page — for canvas, every decoded image — and the renderer holds its own
       // left/right/flipping/bottom references, so both have to be cleared or a
       // retained destroyed engine retains the whole book.
       this.render?.releasePages();
-      this.pages?.destroy();
       this.flipController?.abandon();
 
       // P3: dropping the references is the *contract*, not just hygiene. Left
@@ -716,9 +718,17 @@ export class PageFlip extends EventObject {
     this.dispatch('loaded', this.snapshot());
   }
 
+  /**
+   * The pages of an update that is still creating them. Whatever overtakes it
+   * drops them, so that the write it was in the middle of goes nowhere.
+   */
+  private loadingPages: PageCollection | null = null;
+
   /** Claim the next generation; the caller's continuation must still match it. */
   private nextGeneration(): number {
     this[LOAD_GENERATION] += 1;
+    this.loadingPages?.destroy();
+    this.loadingPages = null;
     return this[LOAD_GENERATION];
   }
 
@@ -865,8 +875,10 @@ export class PageFlip extends EventObject {
         // and stamps classes onto it. It never inspects the node's parent, and the
         // collection was handed `ui.getDistElement()` at construction above, which
         // exists either way.
+        this.loadingPages = pages;
         pages.load();
         if (this.superseded(generation)) return;
+        this.loadingPages = null;
 
         this.pages = pages;
         pages[INHERIT_PAGE_INDEX](current);
@@ -874,6 +886,8 @@ export class PageFlip extends EventObject {
       });
       if (this.superseded(generation)) return;
       render.reload();
+      // That took classes off pages, which can run their own code as well.
+      if (this.superseded(generation)) return;
 
       // Same clamp-then-report-resolved contract as `replacePages`. `show()`
       // silently returns for an out-of-range index, so a shrinking update used to
@@ -1118,6 +1132,7 @@ export class PageFlip extends EventObject {
     // left/right/flipping/bottom references, so the rAF loop went on painting
     // the pages that had just been discarded.
     render.releasePages();
+    if (this.superseded(generation)) return;
     this.resetUserGesture();
     ui.clear();
     if (this.superseded(generation)) return;
@@ -1645,7 +1660,11 @@ export class PageFlip extends EventObject {
 
     if (!hadWork) return false;
 
+    const turn = flipController.getCalculation();
     this.render.cancelAnimation();
+    // That took classes off pages, which can run their own code. What it began or
+    // ended there came later than this.
+    if (flipController.getCalculation() !== turn) return true;
     // Drop the old pointer BEFORE abandon. `abandon()` emits READ; a listener
     // may start a new pointerdown. Resetting afterwards wiped that gesture
     // (`activePointerId` went null) so the next move never entered USER_FOLD.
