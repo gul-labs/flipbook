@@ -10,9 +10,13 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
   createRef,
   forwardRef,
+  Profiler,
   StrictMode,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
+  type ComponentProps,
   type CSSProperties,
   type ReactElement,
   type ReactNode,
@@ -216,6 +220,242 @@ test('a drag begun as the window moves keeps hold of the page', () => {
   expect(held(ref)).toBe('--234-');
 });
 
+/**
+ * The window waits for a turn, a drag or a press to end. Each of these ends, or
+ * is none of them, and the reader is then left with real pages.
+ */
+describe.each([{ strict: false }, { strict: true }])(
+  'the window does not wait for good (StrictMode: $strict)',
+  ({ strict }) => {
+    const CORNER = { x: 240, y: 290 };
+    const point = (
+      target: EventTarget,
+      type: string,
+      at: { x: number; y: number },
+      init: { id?: number; kind?: string; buttons?: number } = {},
+    ) => {
+      const event = new MouseEvent(type, {
+        bubbles: type !== 'pointerleave',
+        cancelable: true,
+        button: type === 'pointermove' ? -1 : 0,
+        buttons: init.buttons ?? 0,
+        clientX: at.x,
+        clientY: at.y,
+      });
+      Object.defineProperties(event, {
+        pointerId: { value: init.id ?? 1 },
+        isPrimary: { value: true },
+        pointerType: { value: init.kind ?? 'mouse' },
+      });
+      target.dispatchEvent(event);
+    };
+    function open(props: Partial<ComponentProps<typeof HTMLFlipBook>> = {}, count = 9) {
+      const ref = newRef();
+      const states: string[] = [];
+      let onLanding: (() => void) | null = null;
+      let landed = false;
+      const view = render(
+        wrapped(
+          strict,
+          <HTMLFlipBook
+            {...base}
+            ref={ref}
+            {...props}
+            onChangeState={({ state }) => {
+              states.push(state);
+              if (state !== 'read' || onLanding === null) return;
+              // After the turn is over, before React has rendered it.
+              queued.push(onLanding);
+              onLanding = null;
+              landed = true;
+            }}
+          >
+            {components(count)}
+          </HTMLFlipBook>,
+        ),
+      );
+      frames();
+      const block = engineOf(ref).getBlockElement();
+      return {
+        ref,
+        view,
+        states,
+        block,
+        hover: (at = CORNER) => point(block, 'pointermove', at),
+        /** Run `then` between the landing of the next turn and React's effects. */
+        landing: (then: () => void) => {
+          onLanding = then;
+        },
+        /** Frames. React renders after what `landing` was given, not before. */
+        play: () => {
+          landed = false;
+          act(() => {
+            for (let i = 0; i < 200 && queued.length > 0; i += 1) {
+              const last = landed;
+              const batch = queued.splice(0);
+              clock += 20;
+              for (const cb of batch) cb(clock);
+              if (last) break;
+            }
+          });
+          frames();
+        },
+      };
+    }
+
+    test('for a mouse that stays on a corner', () => {
+      const { ref, states, hover, landing, play } = open();
+      for (const [turn, window] of ['012------', '-123-----', '--234----'].entries()) {
+        landing(() => hover());
+        act(() => void ref.current!.flipNext());
+        states.length = 0;
+        play();
+        expect(states).toContain('fold_corner');
+        expect(engineOf(ref).getCurrentPageIndex()).toBe(turn + 1);
+        expect(held(ref)).toBe(window);
+      }
+
+      // The corner still peels, and a click on it turns to a real page.
+      act(() => hover());
+      expect(engineOf(ref).getState()).toBe('fold_corner');
+      frames();
+      act(() => {
+        point(engineOf(ref).getBlockElement(), 'pointerdown', CORNER, { buttons: 1 });
+        point(engineOf(ref).getBlockElement(), 'pointerup', CORNER);
+      });
+      expect(engineOf(ref).getState()).toBe('flipping');
+      play();
+      expect(engineOf(ref).getCurrentPageIndex()).toBe(4);
+    });
+
+    test('for a mouse that comes to a corner and leaves it', () => {
+      const { ref, block, hover, landing, play } = open();
+      landing(() => {
+        hover();
+        hover({ x: 200, y: 150 });
+        point(block, 'pointerleave', { x: 400, y: 150 });
+      });
+      act(() => void ref.current!.flipNext());
+      play();
+      expect(engineOf(ref).getState()).toBe('read');
+      expect(held(ref)).toBe('012------');
+    });
+
+    test('for a corner peeled by a mouse after a touch', async () => {
+      const { ref, block, hover, landing, play } = open();
+      act(() =>
+        point(block, 'pointerdown', { x: 230, y: 150 }, { id: 5, kind: 'touch', buttons: 1 }),
+      );
+      landing(() => hover());
+      await act(async () => {
+        point(block, 'pointerup', { x: 230, y: 150 }, { id: 5, kind: 'touch' });
+        await new Promise((done) => setTimeout(done, 5));
+      });
+      play();
+      expect(engineOf(ref).getCurrentPageIndex()).toBe(1);
+      expect(held(ref)).toBe('012------');
+    });
+
+    test('for turns made with the keyboard over a hovered corner', () => {
+      const { ref, view, hover, landing, play } = open();
+      act(() => hover());
+      frames();
+      const root = view.container.firstElementChild!;
+      for (let turn = 1; turn <= 3; turn += 1) {
+        landing(() => hover());
+        act(() => {
+          root.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+        });
+        play();
+        expect(engineOf(ref).getCurrentPageIndex()).toBe(turn);
+        expect(engineOf(ref).getPageElement(turn)!.textContent).toBe(String(turn));
+      }
+      expect(held(ref)).toBe('--234----');
+    });
+
+    test('for instant turns over a hovered corner', () => {
+      const { ref, hover } = open({ flippingTime: 0 });
+      for (let turn = 1; turn <= 3; turn += 1) {
+        act(() => {
+          ref.current!.flipNext();
+          hover();
+        });
+        expect(engineOf(ref).getPageElement(turn)!.textContent).toBe(String(turn));
+      }
+      expect(held(ref)).toBe('--234----');
+    });
+
+    test('for a turn that a hidden tab suspends', () => {
+      const { ref, play } = open();
+      act(() => void ref.current!.flipNext());
+      frames(5);
+      act(() => void ref.current!.flipNext());
+      // No frames while hidden; asking for another turn lands the one before it.
+      act(() => void ref.current!.flipNext());
+      expect(engineOf(ref).getState()).toBe('flipping');
+      clock += 60_000;
+      play();
+      expect(engineOf(ref).getCurrentPageIndex()).toBe(3);
+      expect(held(ref)).toBe('--234----');
+    });
+
+    test.each([
+      {
+        turn: 'a turn',
+        start: (book: FlipBookHandle) => void book.flipNext(),
+      },
+      {
+        turn: 'a drag',
+        start: (book: FlipBookHandle) => {
+          const engine = book.pageFlip()!;
+          engine.startUserTouch({ x: 240, y: 290 });
+          engine.userMove({ x: 20, y: 280 }, false);
+          engine.userStop({ x: 20, y: 280 });
+        },
+      },
+    ])('for $turn that a throwing `onPageChange` cut short', ({ start }) => {
+      const failure = new Error('from the listener');
+      let turns = 0;
+      const { ref } = open({
+        onPageChange: () => {
+          turns += 1;
+          if (turns === 2) throw failure;
+        },
+      });
+      act(() => {
+        ref.current!.turnToPage(1);
+        start(ref.current!);
+      });
+      expect(held(ref)).toBe('01-------');
+      expect(() => frames()).toThrow(failure);
+      frames();
+      expect(engineOf(ref).getCurrentPageIndex()).toBe(2);
+      expect(held(ref)).toBe('-123-----');
+    });
+
+    test('for a turn cut short on a page with the same window', () => {
+      const failure = new Error('from the listener');
+      const { ref } = open(
+        {
+          lazyRadius: 2,
+          onPageChange: ({ page }) => {
+            if (page === 2) throw failure;
+          },
+        },
+        4,
+      );
+      act(() => {
+        ref.current!.turnToPage(1);
+        ref.current!.flipNext();
+      });
+      expect(held(ref)).toBe('012-');
+      expect(() => frames()).toThrow(failure);
+      frames();
+      expect(held(ref)).toBe('0123');
+    });
+  },
+);
+
 describe('a press held as the turn before it ends', () => {
   const POINTER = { pointerId: 7, isPrimary: true, bubbles: true, button: 0 };
   const send = (target: EventTarget, type: string, buttons: number): void => {
@@ -294,6 +534,120 @@ describe('a press held as the turn before it ends', () => {
         expect(vi.getTimerCount()).toBe(0);
       },
     );
+  });
+});
+
+describe('a press held as the book is destroyed', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }));
+  afterEach(() => void vi.useRealTimers());
+
+  /** A lazy book with a press held, and a window move waiting for its release. */
+  function pressedBook() {
+    // Capturing ones. On the window and the book's root, only the binding's own.
+    const open: Array<{ target: EventTarget; type: string; listener: unknown }> = [];
+    // jsdom's window has methods of its own.
+    for (const owner of [window, EventTarget.prototype]) {
+      const { addEventListener: add, removeEventListener: remove } = owner;
+      vi.spyOn(owner, 'addEventListener').mockImplementation(function (
+        this: EventTarget,
+        ...args: Parameters<typeof add>
+      ) {
+        const [type, listener, options] = args;
+        if (type.startsWith('pointer') && options === true) {
+          open.push({ target: this, type, listener });
+        }
+        add.apply(this, args);
+      });
+      vi.spyOn(owner, 'removeEventListener').mockImplementation(function (
+        this: EventTarget,
+        ...args: Parameters<typeof remove>
+      ) {
+        const [type, listener, options] = args;
+        const at = open.findIndex(
+          (l) => l.target === this && l.type === type && l.listener === listener,
+        );
+        if (options === true && at >= 0) open.splice(at, 1);
+        remove.apply(this, args);
+      });
+    }
+    const ref = newRef();
+    let commits = 0;
+    const view = render(
+      <StrictMode>
+        <Profiler id="book" onRender={() => (commits += 1)}>
+          <HTMLFlipBook {...base} ref={ref}>
+            {components(8)}
+          </HTMLFlipBook>
+        </Profiler>
+      </StrictMode>,
+    );
+    const root = view.container.firstElementChild!;
+    const pointer = (type: string, target: EventTarget = root) => {
+      const event = new MouseEvent(type, { bubbles: true });
+      Object.defineProperty(event, 'pointerId', { value: 3 });
+      target.dispatchEvent(event);
+    };
+    const left = () => ({
+      timers: vi.getTimerCount(),
+      listeners: open
+        .filter((l) => l.target === window || l.target === root)
+        .map((l) => l.type)
+        .sort(),
+    });
+    pointer('pointerdown');
+    act(() => void ref.current!.turnToPage(4));
+    expect(left()).toEqual({ timers: 1, listeners: all });
+    return { ref, view, pointer, left, commits: () => commits };
+  }
+  const all = ['pointercancel', 'pointerdown', 'pointerup'];
+  const nothing = { timers: 0, listeners: [] };
+
+  test('`ref.destroy()` leaves nothing at once', () => {
+    const { ref, left } = pressedBook();
+    // Not inside `act`: before React has rendered again.
+    ref.current!.destroy();
+    expect(left()).toEqual(nothing);
+    act(() => {});
+  });
+
+  test('unmounting leaves nothing at once', () => {
+    const { view, left } = pressedBook();
+    view.unmount();
+    expect(left()).toEqual(nothing);
+  });
+
+  test.each([
+    { next: 'pointerdown', on: 'the book' },
+    { next: 'pointerup', on: 'the window' },
+    { next: 'pointercancel', on: 'the window' },
+  ])('`pageFlip().destroy()` leaves them until the next $next', ({ next, on }) => {
+    const { ref, pointer, left, commits } = pressedBook();
+    engineOf(ref).destroy();
+    expect(left()).toEqual({ timers: 1, listeners: all });
+    const before = commits();
+    act(() => pointer(next, on === 'the window' ? window : undefined));
+    expect(left()).toEqual(nothing);
+    expect(commits()).toBe(before);
+  });
+
+  test('`pageFlip().destroy()` leaves a timer that does nothing but remove them', () => {
+    const { ref, left, commits } = pressedBook();
+    engineOf(ref).destroy();
+    const before = commits();
+    act(() => void vi.advanceTimersByTime(1000));
+    expect(left()).toEqual(nothing);
+    expect(commits()).toBe(before);
+  });
+
+  test("the engine's `destroy` is left alone, also when the consumer replaced it", () => {
+    const { ref, view } = pressedBook();
+    const engine = engineOf(ref);
+    expect(Object.prototype.hasOwnProperty.call(engine, 'destroy')).toBe(false);
+    const own = vi.fn(engine.destroy.bind(engine));
+    engine.destroy = own;
+    view.unmount();
+    expect(own).toHaveBeenCalled();
+    expect(engine.destroy).toBe(own);
   });
 });
 
@@ -569,24 +923,227 @@ test('content far from the reader is never mounted on the way', () => {
   expect(Math.max(...everLive)).toBe(7);
 });
 
-test('a page waiting for the turn to end is out of sight', () => {
+describe.each([{ strict: false }, { strict: true }])(
+  'a page waiting for the turn to end (StrictMode: $strict)',
+  ({ strict }) => {
+    /** Page `n` styles itself from state, which the book never hears about. */
+    const restyle = new Map<number, (props: Record<string, unknown>) => void>();
+    const Styled = forwardRef<HTMLDivElement, { n: number }>(function Styled({ n }, ref) {
+      const [own, setOwn] = useState<Record<string, unknown>>({
+        className: 'plain',
+        style: { display: 'flex' },
+      });
+      restyle.set(n, setOwn);
+      return (
+        <div ref={ref} {...own}>
+          {n}
+          <button type="button" autoFocus={own.autoFocus === true}>
+            go
+          </button>
+        </div>
+      );
+    });
+
+    /** A second quick turn is running, and page 3 has just been mounted. */
+    function midTurn() {
+      const ref = newRef();
+      const view = render(
+        wrapped(
+          strict,
+          <HTMLFlipBook {...base} lazyRadius={2} ref={ref}>
+            {Array.from({ length: 7 }, (_, i) => (
+              <Styled key={i} n={i} />
+            ))}
+          </HTMLFlipBook>,
+        ),
+      );
+      frames();
+      act(() => void ref.current!.flipNext());
+      frames(5);
+      act(() => void ref.current!.flipNext());
+      const page = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
+        (el) => el.textContent === '3go',
+      )!;
+      expect(engineOf(ref).getState()).toBe('flipping');
+      expect(page).not.toBe(engineOf(ref).getPageElement(3));
+      return { ref, view, page };
+    }
+    const unseen = (page: HTMLElement) => ({
+      display: getComputedStyle(page).display,
+      inert: page.hasAttribute('inert'),
+    });
+
+    test.each([
+      { name: 'as it is mounted', own: null },
+      { name: 'after changing its class', own: { className: 'other' } },
+      { name: 'after changing its style', own: { style: { display: 'grid', color: 'red' } } },
+      { name: 'after marking itself visible', own: { style: { visibility: 'visible' } } },
+      { name: 'after touching `inert`', own: { inert: undefined, className: 'x' } },
+    ])('is out of sight and reach, $name', async ({ own }) => {
+      const { ref, page } = midTurn();
+      if (own !== null) {
+        act(() => restyle.get(3)!({ inert: true }));
+        act(() => restyle.get(3)!(own));
+        // A microtask later, so before a browser paints.
+        await Promise.resolve();
+      }
+      expect(unseen(page)).toEqual({ display: 'none', inert: true });
+
+      // Then it is the engine's, with what its owner wrote last and nothing of ours.
+      frames();
+      expect(engineOf(ref).getPageElement(3)).toBe(page);
+      expect(page.style.getPropertyPriority('display')).toBe('');
+      act(() => void ref.current!.turnToPage(3));
+      expect(page.hasAttribute('inert')).toBe(false);
+      expect(getComputedStyle(page).display).not.toBe('none');
+      act(() => ref.current!.destroy());
+      const style = (own as { style?: CSSProperties } | null)?.style;
+      expect(page.style.display).toBe(own === null ? 'flex' : (style?.display ?? ''));
+    });
+
+    test('hands its styles back when the book is destroyed under it', () => {
+      const { ref, page } = midTurn();
+      act(() => ref.current!.destroy());
+      expect(page.style.display).toBe('flex');
+      expect(page.hasAttribute('inert')).toBe(false);
+    });
+  },
+);
+
+test('a page that takes the focus as it is mounted gives it to the book, not to nobody', () => {
   const ref = newRef();
+  const Focusing = forwardRef<HTMLDivElement, { n: number }>(function Focusing({ n }, hostRef) {
+    return (
+      <div ref={hostRef}>
+        <input autoFocus={n === 2} />
+      </div>
+    );
+  });
   const view = render(
     <HTMLFlipBook {...base} ref={ref}>
-      {components(6)}
+      {Array.from({ length: 6 }, (_, i) => (
+        <Focusing key={i} n={i} />
+      ))}
     </HTMLFlipBook>,
   );
   frames();
   act(() => void ref.current!.flipNext());
   frames(5);
   act(() => void ref.current!.flipNext());
-
-  const waiting = [...view.container.querySelectorAll('.stf__block > *')].find(
-    (el) => el.textContent === '2',
-  )!;
-  expect(waiting).not.toBe(engineOf(ref).getPageElement(2));
-  expect([...waiting.classList]).toEqual(['stf__item']);
+  expect(document.activeElement).toBe(view.container.firstElementChild);
 });
+
+test('a page the engine has let go of does not show before it is unmounted', () => {
+  const ref = newRef();
+  const last = new Map<number, string>();
+  const Leaving = forwardRef<HTMLDivElement, { n: number }>(function Leaving({ n }, hostRef) {
+    const inner = useRef<HTMLSpanElement>(null);
+    useLayoutEffect(() => {
+      const page = inner.current!.parentElement!;
+      // React is taking the page out: this is how it has looked since the load.
+      return () => void last.set(n, getComputedStyle(page).display);
+    }, [n]);
+    return (
+      <div ref={hostRef}>
+        <span ref={inner}>{n}</span>
+      </div>
+    );
+  });
+  render(
+    <HTMLFlipBook {...base} flippingTime={0} ref={ref}>
+      {Array.from({ length: 6 }, (_, i) => (
+        <Leaving key={i} n={i} />
+      ))}
+    </HTMLFlipBook>,
+  );
+  last.clear();
+  act(() => void ref.current!.turnToPage(5));
+  expect(engineOf(ref).getCurrentPageIndex()).toBe(5);
+  expect([...last]).toEqual([
+    [0, 'none'],
+    [1, 'none'],
+  ]);
+});
+
+/** `loadFromHTML()` builds a new block, and every node has to follow it there. */
+describe.each([{ strict: false }, { strict: true }])(
+  'a full load through `pageFlip()` (StrictMode: $strict)',
+  ({ strict }) => {
+    const own = (ref: BookRef) =>
+      Array.from({ length: engineOf(ref).getPageCount() }, (_, i) =>
+        engineOf(ref).getPageElement(i)!,
+      );
+    const fresh = () => Array.from({ length: 3 }, () => document.createElement('section'));
+    const hosts = (count: number) =>
+      Array.from({ length: count }, (_, i) => <div key={i}>{i}</div>);
+    const cases = [
+      { pages: 'component', make: components },
+      { pages: 'host-element', make: hosts },
+    ].flatMap((kind) =>
+      [
+        { given: 'other pages', items: fresh },
+        { given: "React's own pages", items: own },
+        { given: 'no pages', items: () => [] },
+      ].flatMap((load) => [false, true].map((midTurn) => ({ ...kind, ...load, midTurn }))),
+    );
+
+    test.each(cases)('$pages pages, given $given (mid-turn: $midTurn)', (row) => {
+      const errors = vi.spyOn(console, 'error');
+      const ref = newRef();
+      const ui = (count: number, cover = false) =>
+        wrapped(
+          strict,
+          <HTMLFlipBook {...base} hardCovers={cover} ref={ref}>
+            {row.make(count)}
+          </HTMLFlipBook>,
+        );
+      const view = render(ui(6));
+      frames();
+      if (row.midTurn) {
+        act(() => void ref.current!.flipNext());
+        frames(5);
+        act(() => void ref.current!.flipNext());
+      }
+      act(() => engineOf(ref).loadFromHTML(row.items(ref)));
+      for (const [count, cover] of [
+        [6, false],
+        [8, false],
+        [3, false],
+        [5, true],
+      ] as const) {
+        view.rerender(ui(count, cover));
+        frames();
+        expect(engineOf(ref).getPageCount()).toBe(count);
+        expect(strays(view.container, ref)).toBe(0);
+        expect(own(ref).every((el) => el.parentElement === engineOf(ref).getBlockElement())).toBe(
+          true,
+        );
+        const at = engineOf(ref).getCurrentPageIndex();
+        expect(engineOf(ref).getPageElement(at)!.textContent).toBe(String(at));
+      }
+      view.unmount();
+      expect(errors).not.toHaveBeenCalled();
+    });
+
+    test("React's own pages, then unmounted before it renders again", () => {
+      const ref = newRef();
+      const view = render(
+        wrapped(
+          strict,
+          <HTMLFlipBook {...base} ref={ref}>
+            {components(6)}
+          </HTMLFlipBook>,
+        ),
+      );
+      frames();
+      act(() => {
+        engineOf(ref).loadFromHTML(own(ref));
+        view.unmount();
+      });
+      expect(view.container.childElementCount).toBe(0);
+    });
+  },
+);
 
 test('refs, className and style reach the page as they did', () => {
   const ref = newRef();

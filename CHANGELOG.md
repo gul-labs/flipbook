@@ -7,27 +7,31 @@ All notable changes to this monorepo will be documented in this file.
 ### Fixed — core
 
 - **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
+- **After an error from a listener** the book could stay in the middle of a turn, follow a mouse with no button pressed, or turn a page on its own. It now comes to rest, or finishes the turn, and the error still reaches the caller or the browser's error handler.
 - **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
 - **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, or when the engine changed its class or style, pages could go missing or old ones stay beside new ones. The newest request now wins, whichever callback of the page makes it, also when the page is handed back to your markup or is the moving copy of a portrait turn. A turn such a page requests while `loadFromHTML` or `updateFromHtml` replaces a book is refused and reported once as `superseded`; before, one requested during `loadFromHTML` could start and be dropped.
 - **`updateSettings` with `undefined`** for `hardCovers`, `initialPage` or `injectStyles` reset the setting for the next `updateFromHtml`. It now changes nothing.
 - **Event data is yours.** Changing `e.data` in one listener changed what the next one received. Each listener now gets its own copy.
 - **Mouse on a corner, finger elsewhere.** A touch drag folded the page the mouse was resting on. It now folds the page you touch.
 - **Portrait turns** showed scrolled content back at the top, and a `<select>` at its first choice, while the page moved. Both now look as they do on the page, in every browser. What cannot be copied is left as your markup has it; it never stops the turn. CSS animations still start again in the moving copy.
-- **Fast drags** that crossed the middle of the book before the browser reported a move folded the page on the other side. A drag now folds the page it was pressed on.
+- **Fast drags** that crossed the middle of the book before the browser reported a move folded the page on the other side. A drag now folds the page it was pressed on. In portrait, where one page turns both ways, a drag that starts where there is nothing to go back to still turns forward, and one that comes in from beside the page takes hold of that edge.
 - **Tab and screen-reader order** after `updateFromHtml`. In browsers with `moveBefore` (Chromium) it always follows the page order, without reloading iframes or losing focus. In browsers without it (Safari) it does when an update only adds or removes pages. When an update there changes the order of pages that stay in the book, the book shows and turns the new order, but Tab and screen readers do not follow it, and pages added by the same update can be out of place for them too.
 - **Pages handed back during a turn.** `clear()` or `destroy()` while a page turned beside a hard one left the engine's `--hard` or `--soft` class on it. Pages now come back without it, and with a `--soft` or `--hard` of your own.
-- **Books in a shadow root or an iframe** get their styles without extra setup, and buttons, links and video in a book in an iframe work as in any other book.
+- **Turns to a page from a custom element's own callback.** `flipToPage` threw `INVALID_SPREAD` when a page loaded other pages, or cleared or destroyed the book, as the turn changed its class. A turn a page asked for while `updateFromHtml` or `loadFromHTML` was still showing the new pages could be reported on the wrong page.
+- **Pages with unusual members.** A page that is itself a form with a field named `matches`, or a custom element that throws from its own members, no longer stops a turn, and no longer leaves the book without pointer input after an update. A form with a field named `children` keeps the choice of every `<select>` while its page turns.
+- **Focus after `updateFromHtml`.** A field on a page that stays on screen lost the focus one frame after the update. It now keeps it.
+- **Books in a shadow root or an iframe** get their styles without extra setup, ahead of your own `<style>` in a shadow root so that yours win, and buttons, links and video in a book in an iframe work as in any other book.
 
 ### Fixed — React binding
 
 - **Turns requested from the opening `onPageChange`.** With `flippingTime={0}`, `ref.flipNext()` called there turned the book and a controlled `page` turned it straight back, so the listener saw 3, 4, 3. A turn that would be undone like that now returns `false`, with one `superseded` rejection: any instant turn, and `turnToPage` when the book mounts. Animated `flipNext`, `flipPrev` and `flipToPage` turn the book as before.
 - **Books rendered into an iframe or a shadow root.** Focus stays in the book when the focused page turns away, and in an iframe the arrow keys work from the book's own controls.
 - **`style` changed together with `hardCovers`** on an `autoSize={false}` book kept the old size. The new style now wins, also when the book is unmounted, destroyed or hidden with `<Activity>`, or when `autoSize` is turned off in the same render.
-- **`lazyRadius` with component pages.** A second quick turn, a drag or a press was lost when the window moved, because the pages were reloaded. The reload now waits until the book is at rest. With `lazyRadius={1}` a second turn made before the first ends passes a blank page; use a radius of 2 or more, or wrap the component in a host element.
+- **`lazyRadius` with component pages.** A second quick turn, a drag or a press was lost when the window moved, because the pages were reloaded. The reload now waits until the book is at rest. Until then the new page stays hidden and `inert`, also when it changes its own `className` or `style`. With `lazyRadius={1}` a second turn made before the first ends passes a blank page; use a radius of 2 or more, or wrap the component in a host element.
 
 ### Size
 
-- The HTML engine is **71.11 kB raw / 18.21 kB brotli / 20.54 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 3.6 kB raw and 1.05 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **72 / 18.4 / 20.8 kB**, approved by the owner.
+- The HTML engine is **72.83 kB raw / 18.67 kB brotli / 21.01 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.3 kB raw and 1.51 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
 
 ## 3.2.3
 

@@ -20,7 +20,7 @@ tarball (`npm pack page-flip@2.0.7`).
 | `@gullabs/flipbook-core` HTML engine (early post-canvas) |    56,015 | 15,395 | 13,734 |
 
 Re-measure with `pnpm size` before quoting current numbers. Owner-approved
-ceilings as of 2026-12-24: **72 kB raw / 18.4 kB brotli / 20.8 kB gzip**
+ceilings as of 2026-12-24: **73.6 kB raw / 18.9 kB brotli / 21.25 kB gzip**
 (3.2.4 defect fixes; 68 / 17.2 / 19.4 on 2026-12-23 for the audit fixes
 in 3.2.3; 69 / 16.8 / 19.0 on 2026-09-28 for the portrait-clone media
 hardening, 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /
@@ -54,6 +54,57 @@ and responsive layout.
 Splitting RTL / reduced motion behind opt-in subpaths was considered and
 rejected: they are small conditionals threaded through `Flip` / `UI` /
 `Render`, not separable modules.
+
+## Comparison with the last release
+
+`pnpm compare:release` plays the same scripted sessions on the engine of the
+last release and on the one in `packages/core/src`, and compares a full log
+after every step: class, inline style, attributes, content, order and parent of
+every page and of the engine's own elements, plus events, return values and
+what the public queries answer. The release comes from its git tag; nothing is
+downloaded.
+
+There are 5,312 sessions: 83 scripts (turns, jumps, cancelled turns, a drag, a
+hover, resizes, settings, and every kind of reload, update, `clear` and
+`destroy`, each before, between and during turns) on 64 books (`hardCovers`, odd
+and even page counts, both reading directions, portrait and landscape, instant
+and animated, with and without classes and inline styles of the page author,
+the engine's own class names included).
+
+**What it proves:** on these sessions the engine treats plain pages as the last
+release did, except for the differences declared in
+[`scripts/compare-release/intended.mjs`](../scripts/compare-release/intended.mjs).
+
+**What it does not:**
+
+- It runs in jsdom. There is no layout, no paint and no `moveBefore`; the size
+  of the book and the frame clock are supplied. It says nothing about how a
+  browser looks or behaves.
+- The pages are plain elements. Custom elements with callbacks, iframes, shadow
+  roots, listeners that call back into the book, and React are not covered.
+- Drags and hovers call `startUserTouch` / `userMove` / `userStop`. The pointer
+  listeners in `UI` are not exercised.
+- A defect that both versions have is not a difference.
+
+**When it goes red**, it prints the first session, step and value of each kind
+of difference. If the change is not meant, fix the engine. If it is, add an
+entry to `intended.mjs`: the defect id, `after` (the last release without the
+change) and a check that predicts both the old value and the new one. A check
+that only recognises the kind of difference would hide later defects of that
+kind. An entry that explains nothing also fails the run. After the next release
+its entries switch themselves off; delete them then.
+
+To see it fail, copy `packages/core/src`, break the copy and pass it with
+`pnpm compare:release --engine <copy>`. `--baseline <tag or commit>`, or
+`COMPARE_RELEASE_BASELINE`, picks another release. The default is the newest
+`@gullabs/flipbook-core@` tag up to the version in `package.json`, not counting
+one on the current commit.
+
+**It is not part of `quality:ci`.** It takes about 30 seconds on a developer
+machine with 8 workers and about 40 with 4, so probably over a minute on a CI
+runner. It also needs the release tags, and stops with a message when a clone
+has none (`git fetch --tags`). Run it by hand when `packages/core/src` changes
+and before a release.
 
 ## Open: frame-time gate
 

@@ -14,6 +14,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PageFlip } from '@gullabs/flipbook-core';
 
+import { testCollection } from './engine-access';
 import { sizeElement } from './html-book-fixture';
 
 type Callback = (label: string) => void;
@@ -79,18 +80,18 @@ interface Stage {
   pages: HTMLElement[];
   /** Pages that belong to another document. */
   foreign: HTMLElement[];
-  /** Where a turn that was accepted has to end. */
+  /** Where a turn that was accepted has to end; `null` when none was. */
   lands: number | null;
 }
 
-function stage(hardCovers: boolean, usePortrait: boolean, load: boolean): Stage {
+function stage(hardCovers: boolean, usePortrait: boolean, load: boolean, instant = false): Stage {
   const host = document.createElement('div');
   document.body.replaceChildren(host);
   const book = new PageFlip(host, {
     width: 200,
     height: 300,
     sizing: 'fixed',
-    flippingTime: 64,
+    flippingTime: instant ? 0 : 64,
     respectReducedMotion: false,
     hardCovers,
     usePortrait,
@@ -123,7 +124,8 @@ const drag = ({ book }: Stage, side: 'left' | 'right'): void => {
 /** What the engine is doing when a page's callback runs. */
 const operations: Record<
   string,
-  { load?: false; prepare?: (s: Stage) => void; run: (s: Stage) => void }
+  // `finger`: more input follows, so a turn the page asks for is not the last request.
+  { load?: false; finger?: true; prepare?: (s: Stage) => void; run: (s: Stage) => void }
 > = {
   'first load': { load: false, run: ({ book, pages }) => (book.loadFromHTML(pages), settle()) },
   'load of other pages': { run: ({ book }) => (book.loadFromHTML(live('other', 3)), settle()) },
@@ -145,12 +147,32 @@ const operations: Record<
   destroy: { run: ({ book }) => (book.destroy(), settle()) },
   'turn forward': { run: ({ book }) => (book.flipNext(), settle()) },
   'turn back': { run: ({ book }) => (book.flipPrev(), settle()) },
-  'drag forward': { run: (s) => (drag(s, 'right'), settle()) },
-  'drag back': { run: (s) => (drag(s, 'left'), settle()) },
+  'drag forward': { finger: true, run: (s) => (drag(s, 'right'), settle()) },
+  'drag back': { finger: true, run: (s) => (drag(s, 'left'), settle()) },
   'corner peel': {
     run: ({ book }) => (book.userMove(corner(book, 'right'), false), settle()),
   },
   jump: { run: ({ book }) => (book.turnToPage(4), settle()) },
+  'absolute turn forward': { run: ({ book }) => (book.flipToPage(5), settle()) },
+  'absolute turn back': {
+    prepare: ({ book }) => (book.turnToPage(4), settle()),
+    run: ({ book }) => (book.flipToPage(0), settle()),
+  },
+  'drag elsewhere, over a parked peel': {
+    finger: true,
+    prepare: ({ book }) => (book.userMove(corner(book, 'right'), false), settle()),
+    run: ({ book }) => {
+      const { y } = corner(book, 'left');
+      const x = corner(book, 'left').x + 20;
+      book.startUserTouch({ x, y: y - 148 });
+      book.userMove({ x: x + 30, y: y - 148 }, true);
+      settle(1);
+      // The page may have destroyed the book: the browser goes on sending.
+      book.userMove({ x: x + 60, y: y - 148 }, true);
+      book.userStop({ x: x + 60, y: y - 148 });
+      settle();
+    },
+  },
   'cancel of a turn forward': {
     prepare: ({ book }) => (book.flipNext(), settle(2)),
     run: ({ book }) => (book.cancelTurn(), settle()),
@@ -174,6 +196,15 @@ for (const name of [
     },
     run,
   };
+}
+
+/** The page a turn accepted just now has to end on, or is on if it was instant. */
+function landing(book: PageFlip): number {
+  const collection = testCollection(book);
+  const spread = collection.getCurrentSpreadIndex() + (book.isAnimating() ? 1 : 0);
+  let page = 0;
+  while (collection.getSpreadIndexByPage(page) !== spread) page++;
+  return page;
 }
 
 /** What the page asks for, and the pages the book then has to have. */
@@ -201,8 +232,8 @@ const requests: Record<string, (s: Stage) => HTMLElement[] | 'gone' | null> = {
     book.destroy();
     return 'gone';
   },
-  turn: ({ book }) => {
-    book.flipNext();
+  turn: (s) => {
+    if (s.book.flipNext()) s.lands = landing(s.book);
     return null;
   },
   'load and turn': (s) => {
@@ -291,10 +322,10 @@ function cell(
   operation: (typeof operations)[string],
   request: ((s: Stage) => HTMLElement[] | 'gone' | null) | null,
   at: number,
-  layout: readonly [boolean, boolean],
+  [hardCovers, usePortrait, instant]: readonly [boolean, boolean, boolean?],
 ): { labels: string[]; wrong: string[] } {
   frames = [];
-  const s = stage(...layout, operation.load !== false);
+  const s = stage(hardCovers, usePortrait, operation.load !== false, instant);
   operation.prepare?.(s);
   const labels: string[] = [];
   const wrong: string[] = [];
@@ -319,6 +350,7 @@ function cell(
   try {
     operation.run(s);
     onCallback = null;
+    if (operation.finger && !Array.isArray(asked)) s.lands = null;
     if (request) wrong.push(...faults(s, asked));
   } catch (error: unknown) {
     wrong.push(`threw ${String(error)}`);
@@ -334,13 +366,19 @@ function cell(
   return { labels, wrong };
 }
 
-const layouts = {
+const layouts: Record<string, readonly [boolean, boolean, boolean?]> = {
   'soft, portrait': [false, true],
   'hard covers, landscape': [true, false],
-} as const;
+  'soft, portrait, instant': [false, true, true],
+  'hard covers, landscape, instant': [true, false, true],
+};
 
 describe.each(Object.entries(layouts))("a request from a page's own callback: %s", (_, layout) => {
-  test.each(Object.entries(operations))(
+  // An instant turn is over before it can be cancelled.
+  const running = Object.entries(operations).filter(
+    ([name]) => !layout[2] || !/^cancel/.test(name),
+  );
+  test.each(running)(
     '%s',
     (_name, operation) => {
       const { labels } = cell(operation, null, -1, layout);
@@ -390,7 +428,8 @@ const once = (from: string, request: () => void): void => {
     request();
   };
 };
-const { 'soft, portrait': portrait, 'hard covers, landscape': landscape } = layouts;
+const portrait = [false, true] as const;
+const landscape = [true, false] as const;
 
 test('an update from the class callback of a page being loaded keeps its six pages', () => {
   const s = stage(...portrait, true);
@@ -587,4 +626,97 @@ test('a turn made while a cancelled one is undone keeps its hard pages', () => {
   settle();
   expect(hard()).toEqual([true, false]);
   expect(faults(s, null)).toEqual([]);
+});
+
+/** A press in the middle of the right half, dragged a little, with nothing after it. */
+const pull = (book: PageFlip): void => {
+  book.startUserTouch({ x: 90, y: 0 });
+  book.userMove({ x: 50, y: 0 }, true);
+};
+
+test('a turn from the copy of a peel that a drag drops goes on, and lands', () => {
+  const s = stage(...portrait, true);
+  s.book.userMove(corner(s.book, 'right'), false);
+  settle();
+  expect(s.host.querySelectorAll('[data-stf-clone]')).toHaveLength(1);
+  let turned: boolean | undefined;
+  once('old2(copy) disconnected', () => {
+    turned = s.book.flipNext();
+  });
+  s.book.startUserTouch({ x: -80, y: 0 });
+  s.book.userMove({ x: -50, y: 0 }, true);
+  expect(turned).toBe(true);
+  expect([s.book.getState(), s.book.isAnimating()]).toEqual(['flipping', true]);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(3);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('a turn from the copy of a peel that a refused turn drops goes on, and lands', () => {
+  const s = stage(...portrait, true);
+  const last = s.book.getPageCount() - 1;
+  s.book.turnToPage(last);
+  settle();
+  s.book.userMove(corner(s.book, 'left'), false);
+  settle();
+  let turned: boolean | undefined;
+  once(`old${last}(copy) disconnected`, () => {
+    turned = s.book.flipPrev();
+  });
+  expect(s.book.flipNext()).toBe(false);
+  expect(turned).toBe(true);
+  expect([s.book.getState(), s.book.isAnimating()]).toEqual(['flipping', true]);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(last - 1);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('a turn from the class a page gets back as a turn drops its peel wins', () => {
+  const s = stage(...landscape, true);
+  s.book.turnToPage(3);
+  settle();
+  s.book.userMove(corner(s.book, 'right'), false);
+  settle();
+  expect(s.book.getState()).toBe('fold_corner');
+  const turned: boolean[] = [];
+  onCallback = (label) => {
+    if (!label.endsWith(' class')) return;
+    onCallback = null;
+    turned.push(s.book.flipPrev());
+  };
+  expect(s.book.flipNext()).toBe(false);
+  expect(turned).toEqual([true]);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(1);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('a turn from the class a drag gives a page is announced as one until it lands', () => {
+  const s = stage(...landscape, true);
+  s.book.turnToPage(3);
+  settle();
+  const turned: boolean[] = [];
+  onCallback = (label) => {
+    if (!label.endsWith(' class')) return;
+    onCallback = null;
+    turned.push(s.book.flipPrev());
+  };
+  pull(s.book);
+  expect(turned).toEqual([true]);
+  expect([s.book.getState(), s.book.isAnimating()]).toEqual(['flipping', true]);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(1);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('listeners of a load may turn the book, a page may not', () => {
+  for (const event of ['changeOrientation', 'flip'] as const) {
+    const s = stage(...portrait, true);
+    const turned: boolean[] = [];
+    s.book.once(event, () => turned.push(s.book.flipNext()));
+    s.book.loadFromHTML(live('other', 4));
+    expect([event, turned]).toEqual([event, [true]]);
+    settle();
+    expect(faults(s, null)).toEqual([]);
+  }
 });

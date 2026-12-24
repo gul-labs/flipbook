@@ -6,6 +6,7 @@ import { at } from '../arrayAccess';
 import { GET_UI, GET_COLLECTION, ADOPT_ORIENTATION, INVALIDATE_FOLD_GEOMETRY } from '../internal';
 import type { PageFlip } from '../PageFlip';
 import type { Point, PageRect, RectPoints } from '../BasicTypes';
+import { finishAll } from '../Event/EventObject';
 import { FlipDirection } from '../Flip/Flip';
 import type { Page } from '../Page/Page';
 import { PageDensity, PageOrientation } from '../Page/Page';
@@ -421,6 +422,11 @@ export class Render {
     this.drawFrame();
   }
 
+  /** Whether there is a render loop, running or parked. */
+  public isStarted(): boolean {
+    return this.frameLoop !== null;
+  }
+
   /**
    * Running requestAnimationFrame, and rendering process
    */
@@ -475,8 +481,16 @@ export class Render {
     // owns the renderer now.
     const entryGeneration = this.loopGeneration;
 
-    this.update();
+    // The loop also after a listener's error: the book is not to be left without it.
+    finishAll(
+      () => this.update(),
+      () => {
+        this.startLoop(entryGeneration);
+      },
+    );
+  }
 
+  private startLoop(entryGeneration: number): void {
     // BEFORE `stop()`, and the order is the whole guard. `stop()` bumps
     // `loopGeneration` itself, so a check placed after it compares the
     // generation against one this method just moved — always unequal, always
@@ -1657,6 +1671,21 @@ export class Render {
         // still sitting in `victims` (clone already detached).
         page.hideTemporaryCopy();
       }
+    }
+  }
+
+  /**
+   * Put the class {@link reload} took off back on the pages at rest, now that they
+   * are chosen, and not with the next frame: by then the browser has blurred the
+   * field the reader was in.
+   */
+  public showResting(): void {
+    for (const page of [this.leftPage, this.rightPage]) {
+      if (page === null) continue;
+      this.lastShown.add(page);
+      // Through the page: the class can run its own code, and a page handed back by
+      // that is not to get it.
+      page.markShown();
     }
   }
 

@@ -3,9 +3,10 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { engineDiv, isElement } from '../dom';
+import { addClass, engineDiv, isElement, nodeOf } from '../dom';
 import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
+import { finishAll } from '../Event/EventObject';
 import type { FlipSetting } from '../Settings';
 import { FlipCorner, FlippingState } from '../Flip/Flip';
 import { Orientation } from '../Render/Render';
@@ -489,7 +490,9 @@ export class UI {
     const parent = original.parent ?? this.parentElement;
     // No sibling after it in a real parent: it was the last child, and is again.
     const next = original.parent && !original.nextSibling ? null : following;
-    const anchor = [original.nextSibling, next].find((node) => node?.parentNode === parent);
+    const anchor = [original.nextSibling, next].find(
+      (node) => !!node && nodeOf(node, 'parentNode') === parent,
+    );
 
     parent.insertBefore(item, anchor ?? null);
   }
@@ -512,6 +515,9 @@ export class UI {
 
     for (const name of ENGINE_LEAF_CLASSES) {
       if (!original.preexistingEngineClasses.includes(name)) item.classList.remove(name);
+      // The density classes come off the page as well when a turn changes how it is
+      // drawn, and what goes back on is the engine's, not the one it came with.
+      else if (/soft|hard/.test(name)) addClass(item, name);
       if (taken()) return false;
     }
 
@@ -554,8 +560,8 @@ export class UI {
           // the move below the node's neighbours are the engine's, not the
           // consumer's, and the original position is unrecoverable.
           order: adoptions++,
-          parent: item.parentNode,
-          nextSibling: item.nextSibling,
+          parent: nodeOf(item, 'parentNode'),
+          nextSibling: nodeOf(item, 'nextSibling'),
         },
       );
     }
@@ -582,23 +588,26 @@ export class UI {
   ): void {
     const dist = this.distElement;
     const placed: HTMLElement[] = [];
+    const after = (page: HTMLElement): ChildNode | null => nodeOf(page, 'nextSibling');
+    const inBlock = (page: HTMLElement): boolean => nodeOf(page, 'parentElement') === dist;
 
     for (const item of items) {
       const previous = placed[placed.length - 1];
 
-      if (item.parentElement !== dist) {
-        this.adopt(item, previous ? previous.nextSibling : dist.firstChild);
+      if (!inBlock(item)) {
+        this.adopt(item, previous ? after(previous) : dist.firstChild);
       } else if (
         previous &&
         'moveBefore' in dist &&
-        item.compareDocumentPosition(previous) & item.DOCUMENT_POSITION_FOLLOWING
+        Node.prototype.compareDocumentPosition.call(item, previous) &
+          Node.DOCUMENT_POSITION_FOLLOWING
       ) {
         // The page with the focus stays and the others move around it: moving
         // it would scroll the focused control back into view.
-        const stays = item.matches(':focus-within');
+        const stays = Element.prototype.matches.call(item, ':focus-within');
         for (const page of stays ? placed : [item]) {
           if (this.adopted.has(page)) {
-            dist.moveBefore(page, stays ? item : previous.nextSibling);
+            dist.moveBefore(page, stays ? item : after(previous));
           }
           if (this.app[LOAD_GENERATION] !== generation) return;
         }
@@ -606,7 +615,7 @@ export class UI {
 
       if (this.app[LOAD_GENERATION] !== generation) return;
       // Unless its own `connectedCallback` took it out again.
-      if (item.parentElement === dist) placed.push(item);
+      if (inBlock(item)) placed.push(item);
     }
   }
 
@@ -621,39 +630,43 @@ export class UI {
     const next = new Set<HTMLElement>(items);
     const generation = this.app[LOAD_GENERATION];
 
-    // Drop only the leaves we adopted, whichever load they came from: one that
-    // was superseded half way has left some. `innerHTML = ''` also wiped
-    // the render's shadow elements, and it deletes nodes a framework may
-    // still consider its own (React portals its pages in here).
-    for (const [previous, original] of Array.from(this.adopted)) {
-      // Only leaves we adopted are ours to delete. A framework that rendered
-      // its page into the block still owns that node — removing it here is the
-      // same stale-parent failure `clear()` used to cause, just on the other
-      // side of the lifecycle. React removes its own pages; we must not.
-      if (next.has(previous)) {
-        // A record of its own, so that an older call that was handing this leaf
-        // back, and is still running, sees that it no longer may.
-        this.adopted.set(previous, { ...original });
-      } else {
-        // Undress before dropping it: the consumer handed this node over and
-        // may well keep and reuse it, and a detached node still carrying
-        // `position:absolute` and a `clip-path` is the same U1 failure as one
-        // handed back by `clear()`.
-        if (this.undress(previous, original)) previous.remove();
-        if (this.app[LOAD_GENERATION] !== generation) return;
+    try {
+      // Drop only the leaves we adopted, whichever load they came from: one that
+      // was superseded half way has left some. `innerHTML = ''` also wiped
+      // the render's shadow elements, and it deletes nodes a framework may
+      // still consider its own (React portals its pages in here).
+      for (const [previous, original] of Array.from(this.adopted)) {
+        // Only leaves we adopted are ours to delete. A framework that rendered
+        // its page into the block still owns that node — removing it here is the
+        // same stale-parent failure `clear()` used to cause, just on the other
+        // side of the lifecycle. React removes its own pages; we must not.
+        if (next.has(previous)) {
+          // A record of its own, so that an older call that was handing this leaf
+          // back, and is still running, sees that it no longer may.
+          this.adopted.set(previous, { ...original });
+        } else {
+          // Undress before dropping it: the consumer handed this node over and
+          // may well keep and reuse it, and a detached node still carrying
+          // `position:absolute` and a `clip-path` is the same U1 failure as one
+          // handed back by `clear()`.
+          if (this.undress(previous, original)) previous.remove();
+          if (this.app[LOAD_GENERATION] !== generation) return;
+        }
       }
-    }
 
-    this.adoptAll(items, generation);
-    // A newer load has bound its own, and `destroy()` wants none.
+      this.adoptAll(items, generation);
+    } finally {
+      // Also when a page made one of these calls throw: the book is still there. But
+      // a newer load has bound its own, and `destroy()` wants none.
+      if (this.app[LOAD_GENERATION] === generation) this.setHandlers();
+    }
     if (this.app[LOAD_GENERATION] !== generation) return;
 
-    this.setHandlers();
-
     // B3.1: adopt/release may restore consumer cssText or bring a leaf whose
-    // inline styles changed while the engine was not looking. Bust every
-    // leaf memo so the next draw re-stamps (no-op if the collection is empty
-    // mid-updateFromHtml — new Pages start with a fresh cache anyway).
+    // inline styles changed while the engine was not looking. This is the
+    // OUTGOING book's cache: a finished update has new Pages, but one that
+    // throws in `pages.load()` keeps these, and they must restamp
+    // (failed-update-redraw.test.ts).
     if (!this.app.isDestroyed()) {
       try {
         this.app[GET_COLLECTION]().invalidateDrawCache();
@@ -879,7 +892,7 @@ export class UI {
       !isOnScrollbar(e, path[0] as HTMLElement | undefined) &&
       !(
         this.app.getSettings().respectInteractiveContent &&
-        path.some((node) => node.matches(FLIPBOOK_INTERACTIVE_SELECTOR))
+        path.some((node) => Element.prototype.matches.call(node, FLIPBOOK_INTERACTIVE_SELECTOR))
       )
     );
   }
@@ -1181,38 +1194,43 @@ export class UI {
       this.capturePointer(e.pointerId);
     }
 
-    if (this.app.getSettings().allowTouchScroll && isTouch) {
-      if (this.touchPoint !== null) {
-        if (
-          Math.abs(this.touchPoint.point.x - pos.x) > 10 ||
-          this.app.getState() !== FlippingState.READ
-        ) {
-          this.app.userMove(pos, true);
+    finishAll(
+      () => {
+        if (this.app.getSettings().allowTouchScroll && isTouch) {
+          if (this.touchPoint !== null) {
+            if (
+              Math.abs(this.touchPoint.point.x - pos.x) > 10 ||
+              this.app.getState() !== FlippingState.READ
+            ) {
+              this.app.userMove(pos, true);
+            }
+          }
+
+          if (this.app.getState() !== FlippingState.READ) {
+            if (e.cancelable) e.preventDefault();
+          }
+        } else {
+          this.app.userMove(pos, isTouch);
+          // Only once a fold is live — preventDefault on every locked move cancels
+          // pinch-zoom. CSS `touch-action: pinch-zoom` already blocks pan.
+          if (
+            !this.app.getSettings().allowTouchScroll &&
+            isTouch &&
+            this.app.getState() !== FlippingState.READ &&
+            e.cancelable
+          ) {
+            e.preventDefault();
+          }
         }
-      }
-
-      if (this.app.getState() !== FlippingState.READ) {
-        if (e.cancelable) e.preventDefault();
-      }
-    } else {
-      this.app.userMove(pos, isTouch);
-      // Only once a fold is live — preventDefault on every locked move cancels
-      // pinch-zoom. CSS `touch-action: pinch-zoom` already blocks pan.
-      if (
-        !this.app.getSettings().allowTouchScroll &&
-        isTouch &&
-        this.app.getState() !== FlippingState.READ &&
-        e.cancelable
-      ) {
-        e.preventDefault();
-      }
-    }
-
-    // Folding is this gesture's own doing. A listener that answered the fold
-    // with a turn has taken the book out of `user_fold` again.
-    if (this.touchPoint && this.app.getState() === FlippingState.USER_FOLD) {
-      this.touchPoint.begun = this.app[GET_FLIP]()?.begun;
-    }
+      },
+      () => {
+        // Folding is this gesture's own doing. A listener that answered the fold
+        // with a turn has taken the book out of `user_fold` again.
+        if (this.touchPoint && this.app.getState() === FlippingState.USER_FOLD) {
+          this.touchPoint.begun = this.app[GET_FLIP]()?.begun;
+        }
+      },
+    );
   };
 
   private onPointerUp = (e: PointerEvent): void => {
@@ -1225,45 +1243,52 @@ export class UI {
       const pos = this.getMousePos(e.clientX, e.clientY);
       let isSwipe = false;
 
-      if (this.touchPoint !== null) {
-        const dx = pos.x - this.touchPoint.point.x;
-        const distY = Math.abs(pos.y - this.touchPoint.point.y);
-        // Read live: caching this at construction meant `updateSettings` was
-        // accepted and reported back by `getSettings()` while the gesture kept
-        // using the old threshold.
-        const { swipeDistance } = this.app.getSettings();
+      // Before the turn: a listener's error comes out of that, and the press is over
+      // all the same.
+      const { touchPoint } = this;
+      this.touchPoint = null;
 
-        if (
-          Math.abs(dx) > swipeDistance &&
-          distY < swipeDistance * 2 &&
-          Date.now() - this.touchPoint.time < this.swipeTimeout
-        ) {
-          // `touchPoint.point` is relative to `distElement`; `rect.height` is the
-          // book's. Comparing them directly ignored `rect.top`, so on a book
-          // centred in a taller host every upper-half swipe was classified
-          // BOTTOM. `Flip.start` converts first — this call site was the odd one
-          // out. (`>=` matches `Flip.start`'s split exactly.)
-          const render = this.app[GET_RENDER]();
-          const bookPos = render.convertToBook(this.touchPoint.point);
-          const corner =
-            bookPos.y >= render.getRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
+      finishAll(
+        () => {
+          if (touchPoint !== null) {
+            const dx = pos.x - touchPoint.point.x;
+            const distY = Math.abs(pos.y - touchPoint.point.y);
+            // Read live: caching this at construction meant `updateSettings` was
+            // accepted and reported back by `getSettings()` while the gesture kept
+            // using the old threshold.
+            const { swipeDistance } = this.app.getSettings();
 
-          // A timer can turn or jump while the finger is down. That turn is not
-          // the pointer's to add to: a swipe released over it, or just after
-          // it, committed one page more. A turn already running at the press is
-          // no such thing, landed or not: that is a reader swiping quickly. The
-          // release is spent either way: it is no click.
-          if (this.app[GET_FLIP]()?.begun === this.touchPoint.begun) {
-            if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
-            else this.app.flipNext(corner);
+            if (
+              Math.abs(dx) > swipeDistance &&
+              distY < swipeDistance * 2 &&
+              Date.now() - touchPoint.time < this.swipeTimeout
+            ) {
+              // `touchPoint.point` is relative to `distElement`; `rect.height` is the
+              // book's. Comparing them directly ignored `rect.top`, so on a book
+              // centred in a taller host every upper-half swipe was classified
+              // BOTTOM. `Flip.start` converts first — this call site was the odd one
+              // out. (`>=` matches `Flip.start`'s split exactly.)
+              const render = this.app[GET_RENDER]();
+              const bookPos = render.convertToBook(touchPoint.point);
+              const corner =
+                bookPos.y >= render.getRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
+
+              isSwipe = true;
+
+              // A timer can turn or jump while the finger is down. That turn is not
+              // the pointer's to add to: a swipe released over it, or just after
+              // it, committed one page more. A turn already running at the press is
+              // no such thing, landed or not: that is a reader swiping quickly. The
+              // release is spent either way: it is no click.
+              if (this.app[GET_FLIP]()?.begun === touchPoint.begun) {
+                if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
+                else this.app.flipNext(corner);
+              }
+            }
           }
-          isSwipe = true;
-        }
-
-        this.touchPoint = null;
-      }
-
-      this.app.userStop(pos, isSwipe);
+        },
+        () => this.app.userStop(pos, isSwipe),
+      );
     } finally {
       this.endingPointerGesture = false;
     }

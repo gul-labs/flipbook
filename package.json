@@ -47,6 +47,7 @@
     "test:e2e:golden:update": "playwright test e2e/golden-flip.spec.ts --update-snapshots",
     "test:coverage-areas": "node ./scripts/check-coverage-areas.mjs",
     "test:packed": "node ./scripts/check-packed-artifacts.mjs",
+    "compare:release": "node ./scripts/compare-release/index.mjs",
     "test:e2e:golden:linux": "bash ./scripts/update-golden-linux.sh --check",
     "test:e2e:golden:update:linux": "bash ./scripts/update-golden-linux.sh",
     "audit:gate": "node scripts/audit.mjs --prod --audit-level=high",

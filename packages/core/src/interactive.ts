@@ -14,5 +14,5 @@ export const FLIPBOOK_INTERACTIVE_SELECTOR =
   'a[*|href],area[href],button,input,textarea,select,summary,label,[contenteditable],[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=switch],[role=slider],[role=textbox],[role=combobox],video[controls],audio[controls],iframe,embed,object';
 
 export function isInteractivePointerTarget(t: EventTarget | null): boolean {
-  return isElement(t) && !!t.closest(FLIPBOOK_INTERACTIVE_SELECTOR);
+  return isElement(t) && !!Element.prototype.closest.call(t, FLIPBOOK_INTERACTIVE_SELECTOR);
 }

@@ -30,7 +30,7 @@ import type { PageRect, Point } from './BasicTypes';
 import { Flip, FlipCorner, FlippingState } from './Flip/Flip';
 import { Render, type Orientation } from './Render/Render';
 import { distanceBetween } from './Helper';
-import { EventObject, throwFirst, turnProgressPayload } from './Event/EventObject';
+import { EventObject, finishAll, throwFirst, turnProgressPayload } from './Event/EventObject';
 import type { BookSnapshot, FlipbookEventMap } from './Event/EventObject';
 import type { FlipOptions, FlipSetting, LiveSetting } from './Settings';
 import { Settings } from './Settings';
@@ -282,15 +282,13 @@ export class PageFlip extends EventObject {
     try {
       // May be called before create() finishes wiring render/ui.
       this.render?.stop();
-      // Before the pages are handed back, as in `clear()`: a turn that is still
-      // running may have taken a class off one that is the host's own.
-      this.pages?.destroy();
       this.ui?.destroy();
       // Stopping the loop does not release anything. The collection holds every
       // page — for canvas, every decoded image — and the renderer holds its own
       // left/right/flipping/bottom references, so both have to be cleared or a
       // retained destroyed engine retains the whole book.
       this.render?.releasePages();
+      this.pages?.destroy();
       this.flipController?.abandon();
 
       // P3: dropping the references is the *contract*, not just hygiene. Left
@@ -611,7 +609,29 @@ export class PageFlip extends EventObject {
     // Not after a load that replaced this UI. An update kept it, and its renderer
     // still has to start.
     if (this.ui !== ui) return;
-    render.start();
+    // That shows the spread the old book was on, and `show()` below the one this
+    // book opens on.
+    finishAll(
+      () => {
+        this.whileMovingPages(() => {
+          render.start();
+        });
+      },
+      // Whatever a listener threw: the pages are in, and the book is to open. Not
+      // without a render loop, though (`NO_ANIMATION_FRAME`).
+      () => {
+        if (render.isStarted()) this.openLoaded(ui, pages, generation, isFirstLoad);
+      },
+    );
+  }
+
+  /** The last part of a load: show the opening page, and announce the book. */
+  private openLoaded(
+    ui: UI,
+    pages: PageCollection,
+    generation: number,
+    isFirstLoad: boolean,
+  ): void {
     if (this.superseded(generation)) return;
 
     // I13: same clamp-then-report-resolved contract as `replacePages` /
@@ -641,62 +661,67 @@ export class PageFlip extends EventObject {
     // can move, and the guard is right to say so.
     if (isFirstLoad) pages[SEED_OPENING_INDEX](start);
 
-    pages.show(start);
-
-    // D17. SYNCHRONOUS, and `ready` / `loaded` rather than `init`.
-    //
-    // `init` named a moment this engine has two of: it fired per LOAD, so a
-    // reload emitted a second one indistinguishable from the first, and a
-    // consumer seeding state from it was re-seeded by every `loadFromHTML`.
-    //
-    // It was also scheduled on `setTimeout(…, 1)`, which made it a RACE in the
-    // React binding — that binding loads an empty book and adds pages in a
-    // later effect, so whether `init` described the real book or an empty one
-    // depended on timer ordering. `ui.update()` is what the timer was actually
-    // waiting for; calling it directly is the same thing without the race.
-    //
-    // And it carried no `pageCount`, so it could not render "page 1 of N".
-    // Both events now carry the full snapshot.
-    //
-    // Not on an engine that is gone: `render.start()` announces
-    // `changeOrientation` and `show()` can announce `flip`, and a listener may
-    // have destroyed the book from either.
-    if (this.isDestroyed()) return;
-    ui.update();
-
-    // The announcement reads the resolved index itself, not one taken at
-    // `show()` time. It is not the clamped request either — in landscape
-    // `show(1)` settles on spread [0, 1], whose canonical index is 0 — and
-    // `ui.update()` above can still change the orientation (the host is often
-    // measured only after the load), which re-resolves the spread. What the book
-    // actually shows is the only version a consumer can trust.
-    //
-    // MAJOR 3. The generation guard the deleted `dispatchCollectionChange`
-    // carried has to survive its deletion.
-    //
-    // `attachMode` claims a generation and never read it back, so a `ready`
-    // listener that reloads produced `loaded{pageCount:2}` then
-    // `loaded{pageCount:6}` for a two-page book — the newer load's event
-    // arriving FIRST and the stale one last. That is exactly the RE-2 failure,
-    // reachable again because the pair went away and took its guard with it.
-    //
-    // Destroy-from-`ready` is separately survivable: `destroy()` clears the
-    // listener set, so the second dispatch reaches nobody.
-    // MAJOR 4 / R-2. An EMPTY load is a shell, not a book — do not announce it.
-    //
-    // The React binding builds its portal target with `loadFromHTML([])` and
-    // supplies the real pages in a later effect via `updateFromHtml`. With the
-    // announcement synchronous, `ready`/`loaded` therefore fired for a book
-    // with no pages and deterministically reported `pageCount: 0` — and
-    // `pageCount` is the field D17 added so a consumer could render
-    // "page 1 of N". The old timer happened to land after the pages effect,
-    // which is precisely the race D17 removed; making it deterministic made it
-    // deterministically WRONG.
-    //
-    // So an empty load defers, and `updateFromHtml` announces when the pages
-    // actually arrive (see `openingFresh` there). A genuinely empty book never
-    // announces, which is honest: there is nothing to be ready with.
-    this.announceLoad(generation);
+    finishAll(
+      () => {
+        pages.show(start);
+      },
+      () => {
+        // D17. SYNCHRONOUS, and `ready` / `loaded` rather than `init`.
+        //
+        // `init` named a moment this engine has two of: it fired per LOAD, so a
+        // reload emitted a second one indistinguishable from the first, and a
+        // consumer seeding state from it was re-seeded by every `loadFromHTML`.
+        //
+        // It was also scheduled on `setTimeout(…, 1)`, which made it a RACE in the
+        // React binding — that binding loads an empty book and adds pages in a
+        // later effect, so whether `init` described the real book or an empty one
+        // depended on timer ordering. `ui.update()` is what the timer was actually
+        // waiting for; calling it directly is the same thing without the race.
+        //
+        // And it carried no `pageCount`, so it could not render "page 1 of N".
+        // Both events now carry the full snapshot.
+        //
+        // Not on an engine that is gone: `render.start()` announces
+        // `changeOrientation` and `show()` can announce `flip`, and a listener may
+        // have destroyed the book from either.
+        if (!this.isDestroyed()) ui.update();
+      },
+      // The announcement reads the resolved index itself, not one taken at
+      // `show()` time. It is not the clamped request either — in landscape
+      // `show(1)` settles on spread [0, 1], whose canonical index is 0 — and
+      // `ui.update()` above can still change the orientation (the host is often
+      // measured only after the load), which re-resolves the spread. What the book
+      // actually shows is the only version a consumer can trust.
+      //
+      // MAJOR 3. The generation guard the deleted `dispatchCollectionChange`
+      // carried has to survive its deletion.
+      //
+      // `attachMode` claims a generation and never read it back, so a `ready`
+      // listener that reloads produced `loaded{pageCount:2}` then
+      // `loaded{pageCount:6}` for a two-page book — the newer load's event
+      // arriving FIRST and the stale one last. That is exactly the RE-2 failure,
+      // reachable again because the pair went away and took its guard with it.
+      //
+      // Destroy-from-`ready` is separately survivable: `destroy()` clears the
+      // listener set, so the second dispatch reaches nobody.
+      // MAJOR 4 / R-2. An EMPTY load is a shell, not a book — do not announce it.
+      //
+      // The React binding builds its portal target with `loadFromHTML([])` and
+      // supplies the real pages in a later effect via `updateFromHtml`. With the
+      // announcement synchronous, `ready`/`loaded` therefore fired for a book
+      // with no pages and deterministically reported `pageCount: 0` — and
+      // `pageCount` is the field D17 added so a consumer could render
+      // "page 1 of N". The old timer happened to land after the pages effect,
+      // which is precisely the race D17 removed; making it deterministic made it
+      // deterministically WRONG.
+      //
+      // So an empty load defers, and `updateFromHtml` announces when the pages
+      // actually arrive (see `openingFresh` there). A genuinely empty book never
+      // announces, which is honest: there is nothing to be ready with.
+      () => {
+        this.announceLoad(generation);
+      },
+    );
   }
 
   /**
@@ -710,8 +735,15 @@ export class PageFlip extends EventObject {
 
     if (!this.readyAnnounced) {
       this.readyAnnounced = true;
-      this.dispatch('ready', this.snapshot());
-      if (this.superseded(generation)) return;
+      finishAll(
+        () => {
+          this.dispatch('ready', this.snapshot());
+        },
+        () => {
+          this.announceLoad(generation);
+        },
+      );
+      return;
     }
 
     this.pendingLoad = false;
@@ -778,6 +810,14 @@ export class PageFlip extends EventObject {
     } finally {
       this.movingPages = false;
     }
+  }
+
+  /** An event of a load that is still putting its pages on screen: a listener may turn the book. */
+  private withTurnsAllowed(announce: () => void): void {
+    const { movingPages } = this;
+    this.movingPages = false;
+    announce();
+    this.movingPages = movingPages;
   }
 
   /**
@@ -885,7 +925,9 @@ export class PageFlip extends EventObject {
         previous.destroy();
       });
       if (this.superseded(generation)) return;
-      render.reload();
+      this.whileMovingPages(() => {
+        render.reload();
+      });
       // That took classes off pages, which can run their own code as well.
       if (this.superseded(generation)) return;
 
@@ -924,17 +966,31 @@ export class PageFlip extends EventObject {
       } else {
         if (openingFresh) pages[SEED_OPENING_INDEX](target);
 
-        pages.show(target);
-
-        // Take over an outstanding load announcement.
-        //
-        // Two cases, and the second was missed: the empty `loadFromHTML([])`
-        // portal shell, which has nothing to announce until pages arrive; and a
-        // `ready` listener that synchronously replaces the pages, which
-        // SUPERSEDES the outer `loaded` — leaving a book that has pages and was
-        // never announced at all. `pendingLoad` covers both, because both are
-        // "a load reached the announcement point and did not get to finish".
-        if (this.pendingLoad) this.announceLoad(generation);
+        // The rest also after an error from a `flip` listener: the pages are in.
+        finishAll(
+          () => {
+            pages.show(target);
+          },
+          () => {
+            // That listener may have loaded other pages, or destroyed the book.
+            if (!this.superseded(generation)) render.showResting();
+          },
+          () => {
+            // Take over an outstanding load announcement.
+            //
+            // Two cases, and the second was missed: the empty `loadFromHTML([])`
+            // portal shell, which has nothing to announce until pages arrive; and a
+            // `ready` listener that synchronously replaces the pages, which
+            // SUPERSEDES the outer `loaded` — leaving a book that has pages and was
+            // never announced at all. `pendingLoad` covers both, because both are
+            // "a load reached the announcement point and did not get to finish".
+            if (this.pendingLoad) this.announceLoad(generation);
+          },
+          () => {
+            this.dispatchPagesChanged(generation);
+          },
+        );
+        return;
       }
 
       this.dispatchPagesChanged(generation);
@@ -1049,17 +1105,30 @@ export class PageFlip extends EventObject {
 
     const priorCalc = this.flipController?.getCalculation() ?? null;
 
-    if (this.render) {
-      this.render.update();
-    }
+    // Each step also after a listener's error, so that the settings are in force
+    // everywhere.
+    finishAll(
+      () => {
+        this.render?.update();
+        if (foldInvalidated && this.flipController?.getCalculation() === priorCalc) {
+          this.abandonInFlightTurn();
+        }
+      },
+      () => {
+        this.applyLiveSettings(ownerAtStamp, priorCalc, mouseChanged);
+      },
+    );
 
-    if (this.isDestroyed()) return this.setting;
+    return this.setting;
+  }
 
-    if (foldInvalidated && this.flipController?.getCalculation() === priorCalc) {
-      this.abandonInFlightTurn();
-    }
-
-    if (this.isDestroyed()) return this.setting;
+  /** The last part of `updateSettings`, once the outgoing fold is settled. */
+  private applyLiveSettings(
+    ownerAtStamp: UI | null,
+    priorCalc: ReturnType<Flip['getCalculation']>,
+    mouseChanged: boolean,
+  ): void {
+    if (this.isDestroyed()) return;
 
     const calcNow = this.flipController?.getCalculation() ?? null;
     const nestedTurn = calcNow !== null && calcNow !== priorCalc;
@@ -1067,7 +1136,7 @@ export class PageFlip extends EventObject {
       this.pages?.show();
     }
 
-    if (this.isDestroyed()) return this.setting;
+    if (this.isDestroyed()) return;
 
     if (mouseChanged && this.ui) {
       const originalGone =
@@ -1075,7 +1144,7 @@ export class PageFlip extends EventObject {
       this.ui.refreshHandlers(originalGone ? { keepFold: true } : undefined);
     }
 
-    if (this.isDestroyed()) return this.setting;
+    if (this.isDestroyed()) return;
 
     // A changeState listener may loadFromHTML and replace the UI. The stamp
     // above hit the outgoing host; the new owner still needs these settings.
@@ -1083,8 +1152,6 @@ export class PageFlip extends EventObject {
     if (ownerAfter !== null && ownerAfter !== ownerAtStamp) {
       ownerAfter.applyHostSize(this.setting);
     }
-
-    return this.setting;
   }
 
   /**
@@ -1602,7 +1669,7 @@ export class PageFlip extends EventObject {
     const flip = this.flipController;
     if (flip?.getCalculation() === null) flip.begun += 1;
 
-    this.dispatch('flip', this.snapshot(newPage));
+    this.withTurnsAllowed(() => this.dispatch('flip', this.snapshot(newPage)));
   }
 
   /**
@@ -1621,11 +1688,18 @@ export class PageFlip extends EventObject {
     const pages = this.pages;
     const spread = pages?.getSpreadIndexByPage(pages.getCurrentPageIndex());
     if (pages && spread != null) pages[SET_SPREAD_INDEX](spread);
-    this.abandonInFlightTurn();
-    if (this.isDestroyed()) return;
-    this.update();
-    if (this.isDestroyed() || this.render?.getOrientation() !== newOrientation) return;
-    this.dispatch('changeOrientation', { orientation: newOrientation });
+    finishAll(
+      () => this.abandonInFlightTurn(),
+      () => {
+        if (!this.isDestroyed()) this.update();
+      },
+      () => {
+        if (this.isDestroyed() || this.render?.getOrientation() !== newOrientation) return;
+        this.withTurnsAllowed(() => {
+          this.dispatch('changeOrientation', { orientation: newOrientation });
+        });
+      },
+    );
   }
 
   /**

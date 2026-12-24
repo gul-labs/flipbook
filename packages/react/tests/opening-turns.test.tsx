@@ -4,7 +4,7 @@
  * be undone again, and the listener heard 3, 4, 3 for one opening.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createRef, StrictMode, useState } from 'react';
+import { createRef, StrictMode, useLayoutEffect, useState } from 'react';
 import { act, cleanup, render } from '@testing-library/react';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { BookSnapshot, FlipBookHandle, TurnRejected } from '@gullabs/react-flipbook';
@@ -347,37 +347,49 @@ test('nor is one asked for from `onLoaded`, before it', () => {
   expect(book.events[2]).toBe('change 4');
 });
 
-test('a listener that throws does not leave the book refusing turns', () => {
+test('a listener that throws ends the opening: its refusal is reported, and later turns run', () => {
   const failure = new Error('from the listener');
   vi.spyOn(console, 'error').mockImplementation(() => {});
   const ref = createRef<FlipBookHandle>();
-  let armed = true;
-  const ui = (key: string) => (
-    <HTMLFlipBook
-      key={key}
-      width={200}
-      height={300}
-      flippingTime={0}
-      ref={ref}
-      page={3}
-      onPageChange={() => {
-        if (!armed) return;
-        armed = false;
-        ref.current!.flipNext();
-        throw failure;
-      }}
-    >
-      <div>0</div>
-      <div>1</div>
-      <div>2</div>
-      <div>3</div>
-      <div>4</div>
-    </HTMLFlipBook>
-  );
-  expect(() => render(ui('a'))).toThrow(failure);
-  armed = false;
-  render(ui('b'));
-  let turned = false;
-  act(() => void (turned = ref.current!.flipNext()));
-  expect(turned).toBe(true);
+  const rejected: TurnRejected[] = [];
+  const results: Record<string, boolean> = {};
+  let book: Book | null = null;
+  /** React takes the book away for the error. Its pages go first, engine still alive. */
+  function Page() {
+    useLayoutEffect(
+      () => () => {
+        if (book !== null) results.later ??= book.flipNext();
+      },
+      [],
+    );
+    return null;
+  }
+  expect(() =>
+    render(
+      <HTMLFlipBook
+        width={200}
+        height={300}
+        flippingTime={0}
+        ref={ref}
+        page={3}
+        onPageChange={() => {
+          if (book !== null) return;
+          book = ref.current!;
+          results.during = book.flipNext();
+          throw failure;
+        }}
+        onTurnRejected={(info) => rejected.push(info)}
+      >
+        {Array.from({ length: 5 }, (_, i) => (
+          <div key={i}>
+            <Page />
+          </div>
+        ))}
+      </HTMLFlipBook>,
+    ),
+  ).toThrow(failure);
+  expect({ results, rejected }).toEqual({
+    results: { during: false, later: true },
+    rejected: [superseded(3)],
+  });
 });

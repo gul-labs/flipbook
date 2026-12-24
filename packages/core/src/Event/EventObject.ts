@@ -182,6 +182,22 @@ export function throwFirst(errors: unknown[]): void {
 }
 
 /**
+ * Run every step, whatever an earlier one throws, then {@link throwFirst}. For
+ * work a listener's error must not leave half done.
+ */
+export function finishAll(...steps: Array<() => void>): void {
+  const errors: unknown[] = [];
+  for (const step of steps) {
+    try {
+      step();
+    } catch (error: unknown) {
+      errors.push(error);
+    }
+  }
+  throwFirst(errors);
+}
+
+/**
  * A payload of its own for each listener, down to the array of visible pages:
  * one handler changing `e.data` must not rewrite what the next one is told.
  *

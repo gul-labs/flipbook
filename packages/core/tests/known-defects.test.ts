@@ -721,7 +721,46 @@ describe('FB-D14 a drag goes the way it was pressed, however fast it moves', () 
     expect([...directions]).toEqual(['prev']);
   });
 
-  test('a press that cannot turn stays at rest wherever the finger goes', () => {
+  // The leaf of a 390 px host is at 95..295; its left 40% asks for the turn back.
+  const pull = (
+    page: number,
+    readingDirection: 'ltr' | 'rtl',
+    path: number[],
+  ): { turned: number; corner: string | undefined } => {
+    const { book } = makeBook({ pageCount: 8, hostWidth: 390, flippingTime: 0, readingDirection });
+    book.turnToPage(page);
+    const [press, ...moves] = path as [number, ...number[]];
+    book.startUserTouch({ x: press, y: 250 });
+    for (const x of moves) book.userMove({ x, y: 40 }, true);
+    const corner = testFlip(book)?.getCalculation()?.getCorner();
+    book.userStop({ x: path[path.length - 1] as number, y: 40 });
+    return { turned: book.getCurrentPageIndex() - page, corner };
+  };
+  const steps = (from: number, to: number): number[] =>
+    Array.from(
+      { length: Math.abs(to - from) / 5 + 1 },
+      (_, i) => from + Math.sign(to - from) * i * 5,
+    );
+
+  test.each([
+    ['first page', 0, 'ltr', 1],
+    ['last page, rtl', 7, 'rtl', -1],
+  ] as const)('portrait, %s: a pull from the part that turns back goes on', (_, page, dir, by) => {
+    for (const press of [5, 60, 100, 170]) {
+      expect(pull(page, dir, steps(press, -60))).toEqual({ turned: by, corner: FlipCorner.BOTTOM });
+    }
+    // The other way there is nothing to turn to.
+    expect(pull(page, dir, steps(100, 280)).turned).toBe(0);
+  });
+
+  test('portrait: a pull away from the leaf that starts in the margin turns the page', () => {
+    for (const press of [5, 60, 90]) {
+      expect(pull(3, 'ltr', steps(press, -60)).turned).toBe(1);
+      expect(pull(3, 'rtl', steps(press, -60)).turned).toBe(-1);
+    }
+  });
+
+  test('landscape: a press that cannot turn stays at rest wherever the finger goes', () => {
     const { book } = makeBook({ pageCount: 8, hostWidth: 400, usePortrait: false });
     book.startUserTouch({ x: 190, y: 150 });
     book.userMove({ x: 230, y: 150 }, true);
@@ -893,6 +932,25 @@ describe('FB-D6 no page content stops a turn', () => {
     });
   }
 
+  // A booking form: `<select name="adults">`, `<select name="children">`.
+  test.each(['children', 'childElementCount', 'parentElement', 'localName'])(
+    'a form with a field named %s keeps every choice',
+    (name) => {
+      const options = '<option>0<option>1<option>2';
+      const copy = turn(
+        `<form><p><select>${options}</select></p><select name="${name}">${options}</select></form>`,
+        (page) => {
+          const form = page.querySelector('form') as HTMLFormElement;
+          const [adults, children] = Array.from(form.querySelectorAll('select'));
+          (adults as HTMLSelectElement).selectedIndex = 2;
+          (children as HTMLSelectElement).selectedIndex = 1;
+          Object.defineProperty(form, name, { get: () => children });
+        },
+      );
+      expect(Array.from(copy.querySelectorAll('select'), (el) => el.selectedIndex)).toEqual([2, 1]);
+    },
+  );
+
   test('the HTML ones beside them are still handled', () => {
     const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
     const copy = turn(
@@ -1001,6 +1059,78 @@ describe('FB-D6 no page content stops a turn', () => {
   });
 });
 
+describe('FB-D6 a page that is itself the odd element', () => {
+  // Everything the engine reads of the leaf, or calls on it, to make the copy.
+  // `cloneNode`, `style`, `classList` and `setAttribute` were
+  // needed in 3.2.3 too: a page without those is not a page.
+  const members = [
+    'parentElement',
+    'matches',
+    'querySelectorAll',
+    'removeAttribute',
+    'namespaceURI',
+    'attributes',
+  ];
+  const live = ['scrollLeft', 'scrollTop', 'childElementCount', 'children', 'localName'];
+  const media = ['played', 'currentTime', 'poster', 'readyState', 'videoWidth', 'load'];
+  const rows = [
+    ...[...members, ...live].flatMap((name) =>
+      ['form', 'video', 'audio', 'select'].map((tag) => [tag, name] as const),
+    ),
+    ...media.map((name) => ['video', name] as const),
+    ['select', 'selectedIndex'] as const,
+    ['select', 'selectedOptions'] as const,
+    ['select', 'options'] as const,
+  ];
+
+  test.each(rows)('a <%s> whose own %s throws still turns', (tag, name) => {
+    vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const is = `leaf-${tag}-${name.toLowerCase()}`;
+    const Base = document.createElement(tag).constructor as typeof HTMLElement;
+    customElements.define(
+      is,
+      class extends Base {
+        constructor() {
+          super();
+          Object.defineProperty(this, name, {
+            get: () => {
+              // As a page would: only once it is in a book.
+              if (this.isConnected) throw new Error(name);
+              return undefined;
+            },
+          });
+        }
+      },
+      { extends: tag },
+    );
+    const { host, book } = unloaded({ usePortrait: true });
+    book.destroy();
+    const pages = [document.createElement(tag, { is }), ...makePages(3)];
+    if (tag === 'form') (pages[0] as HTMLElement).innerHTML = '<p>x</p><video></video>';
+    host.append(...pages);
+    sizeElement(host, 300, 400);
+    const one = new PageFlip(host, {
+      width: 200,
+      height: 300,
+      sizing: 'fixed',
+      flippingTime: 400,
+      respectReducedMotion: false,
+    });
+    cleanups.push(() => one.destroy());
+    one.loadFromHTML(pages);
+    expect(one.getOrientation()).toBe('portrait');
+    expect(one.flipNext()).toBe(true);
+    const copy = one.getBlockElement().querySelector('[data-stf-clone]');
+    expect(copy).not.toBeNull();
+    // Never a second player.
+    expect(
+      Array.from(one.getBlockElement().querySelectorAll('video,audio')).filter((el) =>
+        el.closest('[data-stf-clone]'),
+      ),
+    ).toEqual([]);
+  });
+});
+
 describe('ordinary pages are written to as in 3.2.3', () => {
   const names = (pages: Iterable<Element>): string[] =>
     Array.from(pages, (page) => [...page.classList].sort().join(' '));
@@ -1045,12 +1175,16 @@ describe('ordinary pages are written to as in 3.2.3', () => {
       expect(book.isDestroyed()).toBe(false);
     });
 
-    test(`${name}, during a turn that draws a soft page hard`, () => {
+    test.each([
+      ['--soft', '--soft mine'],
+      ['--hard', '--hard mine'],
+      ['--soft --hard', '--hard --soft mine'],
+    ])(`${name}, during a turn that draws a soft page hard: its own %s stays`, (given, back) => {
       const { host, book } = unloaded({ usePortrait: false });
       book.destroy();
       const pages = makePages(6);
       host.append(...pages);
-      (pages[2] as HTMLElement).className = 'mine --soft';
+      (pages[2] as HTMLElement).className = `mine ${given}`;
       const one = new PageFlip(host, {
         width: 200,
         height: 300,
@@ -1068,7 +1202,7 @@ describe('ordinary pages are written to as in 3.2.3', () => {
       expect(pages[2]?.className).toContain('--hard');
       const kept = name === 'update' || name === 'reload' ? 2 : 0;
       release(one, pages);
-      expect(names(pages.slice(Math.max(kept, 2)))).toEqual(['--soft mine', '', '', '']);
+      expect(names(pages.slice(Math.max(kept, 2)))).toEqual([back, '', '', '']);
     });
   }
 });
@@ -1120,6 +1254,13 @@ describe('FB-D5 the DOM follows the page order', () => {
     expect(moves).toEqual([b]);
   });
 
+  test('pages that stay on screen are shown when the update returns', () => {
+    const { book, pages } = load(4);
+    const shown = () => pages.filter((page) => page.classList.contains('--shown'));
+    book.updateFromHtml(pages);
+    expect(shown()).toEqual(book.getVisiblePages().map((i) => pages[i]));
+  });
+
   test('the page with the focus is not the one that moves', () => {
     withMoveBefore();
     const { book, pages } = load(4);
@@ -1130,6 +1271,167 @@ describe('FB-D5 the DOM follows the page order', () => {
     expect(leavesIn(book)).toEqual([d, c, b, a]);
     expect(moves).not.toContain(b);
     expect(document.activeElement).toBe(input);
+  });
+
+  /** Whether a press on the book still starts a drag. */
+  const canBeDragged = (book: PageFlip): boolean => {
+    const press = vi.spyOn(book, 'startUserTouch');
+    book.getBlockElement().dispatchEvent(
+      Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+        button: 0,
+        clientX: 5,
+        clientY: 5,
+      }),
+    );
+    return press.mock.calls.length === 1;
+  };
+
+  // As a form's fields do in a browser (`<input name="matches">`).
+  test.each(['matches', 'compareDocumentPosition', 'parentElement', 'nextSibling', 'nodeType'])(
+    'a page whose own %s throws can be moved, and the book still takes input',
+    (name) => {
+      withMoveBefore();
+      const { book, pages } = load(4);
+      const [a, b, c, d] = pages;
+      for (const page of pages) {
+        Object.defineProperty(page, name, {
+          get: () => {
+            throw new Error(name);
+          },
+        });
+      }
+      const added = makePages(1)[0] as HTMLElement;
+      book.updateFromHtml([d, c, added, b, a]);
+      expect(leavesIn(book)).toEqual([d, c, added, b, a]);
+      expect(canBeDragged(book)).toBe(true);
+    },
+  );
+
+  test('a page that shadows those members before it is loaded loads', () => {
+    const { book } = unloaded();
+    const pages = makePages(4);
+    for (const page of pages) {
+      for (const name of ['matches', 'compareDocumentPosition', 'nextSibling', 'nodeType']) {
+        Object.defineProperty(page, name, { value: document.createElement('input') });
+      }
+    }
+    book.loadFromHTML(pages);
+    expect(leavesIn(book)).toEqual(pages);
+  });
+
+  test('a page like that goes back where it was', () => {
+    const { book } = unloaded();
+    const pages = makePages(4);
+    const home = document.createElement('div');
+    home.append(...pages, 'end');
+    const before = Array.from(home.childNodes);
+    for (const page of pages) {
+      for (const name of ['parentNode', 'nextSibling', 'parentElement']) {
+        Object.defineProperty(page, name, { value: document.createElement('input') });
+      }
+    }
+    book.loadFromHTML(pages);
+    book.clear();
+    expect(Array.from(home.childNodes)).toEqual(before);
+  });
+
+  test.each(['matches', 'closest', 'nodeType'])(
+    'a press on a page or control whose own %s throws is judged like any other',
+    (name) => {
+      const { book, pages } = load(4);
+      const page = pages[0] as HTMLElement;
+      const button = page.appendChild(document.createElement('button'));
+      for (const element of [page, button]) {
+        Object.defineProperty(element, name, {
+          get: () => {
+            throw new Error(name);
+          },
+        });
+      }
+      const press = vi.spyOn(book, 'startUserTouch').mockImplementation(() => undefined);
+      const down = (target: HTMLElement): void => {
+        target.dispatchEvent(
+          Object.assign(new Event('pointerdown', { bubbles: true, cancelable: true }), {
+            pointerId: 1,
+            pointerType: 'mouse',
+            isPrimary: true,
+            button: 0,
+            clientX: 5,
+            clientY: 5,
+          }),
+        );
+      };
+      down(button);
+      expect(press).not.toHaveBeenCalled();
+      down(page);
+      expect(press).toHaveBeenCalledTimes(1);
+      expect(isInteractivePointerTarget(button)).toBe(true);
+      expect(isInteractivePointerTarget(page)).toBe(false);
+    },
+  );
+
+  test('a host whose own getRootNode throws gets its styles', () => {
+    const { book } = unloaded();
+    book.destroy();
+    const host = document.createElement('div');
+    document.body.append(host);
+    cleanups.push(() => host.remove());
+    Object.defineProperty(host, 'getRootNode', { value: document.createElement('input') });
+    const one = new PageFlip(host, { width: 200, height: 300 });
+    cleanups.push(() => one.destroy());
+    one.loadFromHTML(makePages(2));
+    expect(one.getPageCount()).toBe(2);
+  });
+
+  // MIGRATION.md, "Turns requested by a page while it is added or handed back".
+  test('a turn asked for while the first load adds its pages', () => {
+    const { book } = unloaded();
+    const answers: unknown[] = [];
+    const ask = (turn: () => unknown): unknown => {
+      try {
+        return turn();
+      } catch (error: unknown) {
+        return (error as PageFlipError).code;
+      }
+    };
+    const pages = makePages(4);
+    // As `connectedCallback` of the first page would.
+    const style = vi.spyOn(pages[0] as HTMLElement, 'classList', 'get');
+    style.mockImplementationOnce(() => {
+      style.mockRestore();
+      answers.push(
+        ask(() => book.flipNext()),
+        ask(() => book.flipPrev()),
+        ask(() => book.flipToPage(1)),
+        ask(() => book.turnToPage(1)),
+      );
+      return (pages[0] as HTMLElement).classList;
+    });
+    const rejected: string[] = [];
+    book.on('turnRejected', (e) => rejected.push(e.data.reason));
+    book.loadFromHTML(pages);
+    expect(answers).toEqual([false, false, 'NOT_LOADED', 'NOT_LOADED']);
+    expect(rejected.slice(0, 2)).toEqual(['notReady', 'notReady']);
+  });
+
+  test('a page that makes an update throw does not leave the book without input', () => {
+    const { book, pages } = load(4);
+    const [a, b, c, d] = pages;
+    expect(canBeDragged(book)).toBe(true);
+    Object.defineProperty(d, 'style', {
+      configurable: true,
+      get: () => {
+        throw new Error('style');
+      },
+    });
+    expect(() => book.updateFromHtml([a, b, c])).toThrow('style');
+    vi.restoreAllMocks();
+    delete (d as Partial<HTMLElement>).style;
+    book.cancelTurn();
+    expect(canBeDragged(book)).toBe(true);
   });
 
   test('without moveBefore a kept page is left where it is, not reloaded', () => {
@@ -1213,6 +1515,44 @@ describe('FB-D7 books in a shadow root or an iframe', () => {
     bookIn(doc.body, doc);
     bookIn(doc.body, doc);
     expect({ frame: sheets(doc.head), head: sheets(document.head) }).toEqual({ frame: 1, head: 0 });
+  });
+
+  test('shadow root: the sheet goes ahead of the styles that are there', () => {
+    const { book } = unloaded();
+    book.destroy();
+    const outer = document.createElement('div');
+    document.body.append(outer);
+    cleanups.push(() => outer.remove());
+    const root = outer.attachShadow({ mode: 'open' });
+    root.innerHTML =
+      '<h1>t</h1><section><style>.own{}</style></section><style>.b{}</style><main></main>';
+    const one = new PageFlip(root.querySelector('main') as HTMLElement, {
+      width: 200,
+      height: 300,
+    });
+    cleanups.push(() => one.destroy());
+    one.loadFromHTML(makePages(2));
+    expect(Array.from(root.children, (el) => el.localName)).toEqual([
+      'h1',
+      'style',
+      'section',
+      'style',
+      'main',
+    ]);
+    expect(root.querySelector('style')?.hasAttribute('data-gullabs-flipbook')).toBe(true);
+  });
+
+  test("a host in a template's content can be loaded", () => {
+    const template = document.createElement('template');
+    template.innerHTML = '<div></div>';
+    const host = template.content.firstElementChild as HTMLElement;
+    // As a browser has it; jsdom gives this document a head.
+    vi.spyOn(host.ownerDocument, 'head', 'get').mockReturnValue(null as unknown as HTMLHeadElement);
+    const book = new PageFlip(host, { width: 200, height: 300 });
+    cleanups.push(() => book.destroy());
+    book.loadFromHTML(makePages(4));
+    expect(book.getPageCount()).toBe(4);
+    expect(document.head.querySelectorAll('style[data-gullabs-flipbook]')).toHaveLength(1);
   });
 
   test('a host that is not in a document, and a call without one, use the head', () => {

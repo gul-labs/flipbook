@@ -241,7 +241,9 @@ Nothing in the API changed; what a host can observe did.
   audio or sets a flag at turn start now sees the original untouched.
   `read` used to fire while the copy was still in the tree (a hover peel
   copies at `fold_corner`, and a drag continuing from it announces `user_fold`
-  with the copy already present).
+  with the copy already present). Since 3.2.4 the copy of a scrolled page is
+  scrolled too, so `scroll` events fire on elements inside `[data-stf-clone]`:
+  leave those out in a listener that captures `scroll` on the document.
 - **Media in the copy.** `<video>` becomes a canvas of what the page shows (its
   poster until it has played, else the current frame); `<audio>`, `<iframe>`,
   `<embed>`, `<object>` become an empty box of the same size. The copy no
@@ -363,13 +365,25 @@ Handler renames (all receive payloads directly, no `.data`):
   the spread that shows `page`, not the page the engine opened at. If the two differ,
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
-- **Turns requested by a page while it is added or handed back** (3.2.4). A
-  custom element that asks for a turn from `connectedCallback`,
-  `disconnectedCallback` or `attributeChangedCallback` during `loadFromHTML` /
-  `updateFromHtml` gets `false` and one `turnRejected` with `superseded`. That
-  holds until all the old pages are handed back, also when one of them has loaded
-  a newer book meanwhile; listeners of that newer load can turn it. `flipToPage` and `turnToPage`
-  called there no longer throw `PAGE_NOT_IN_SPREAD` / `INVALID_PAGE`.
+- **Turns requested by a page while it is added or handed back** (3.2.4). While
+  `loadFromHTML` or `updateFromHtml` puts pages into a book that has some, or
+  hands old ones back, a custom element cannot turn the book from its
+  `connectedCallback`, `disconnectedCallback` or `attributeChangedCallback`. In
+  the core `flipNext`, `flipPrev`, `flipToPage`, `turnToNextPage` and
+  `turnToPrevPage` return `false`, `turnToPage` does nothing (it returns nothing
+  either way), and one `turnRejected` with `superseded` follows for all of them
+  together. `flipToPage` and `turnToPage` no longer throw `PAGE_NOT_IN_SPREAD` /
+  `INVALID_PAGE` there. A turn asked for as the new book shows its opening pages
+  goes ahead, and so does one from a listener of the load. While the very first
+  `loadFromHTML` adds its pages there is no book yet, as in earlier releases:
+  `flipNext` and `flipPrev` return `false` with `notReady`, and `flipToPage` and
+  `turnToPage` throw `NOT_LOADED`.
+- **Drags take their direction from where they were pressed** (3.2.4). In
+  landscape, a drag that starts on a page with nothing to turn (the left page
+  of the first spread, the right page of the last) no longer folds the other
+  page when the pointer crosses the spine; press the page you want to turn. In
+  portrait a slow drag that starts just inside the page's left edge no longer
+  turns forward. Swipes are unchanged: they go the way they move.
 - **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
   reports where it opened, a turn that `page` would undo at once returns
   `false`, and `onTurnRejected` reports `superseded` once. These are instant
@@ -379,7 +393,7 @@ Handler renames (all receive payloads directly, no `.data`):
   there. To open somewhere else, set `page`.
 - **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window
   move now comes once the book is at rest. Until then the old and new elements
-  of a page can both be mounted; the new one is hidden. A reader who turns again
+  of a page can both be mounted; the new one is hidden (an inline `display: none`) and `inert`, whatever it renders, and gets its own `display` back when the book takes it over. A page that measures itself while it waits reads a size of zero. A reader who turns again
   before the book rests can pass a blank page. Use a radius of 2 or more, or
   wrap the component in a host element.
 - **Opening, emptying and refilling.** The first pages a book gets are announced

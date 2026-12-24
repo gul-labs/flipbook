@@ -503,3 +503,84 @@ test('FB-D6: no page content stops a portrait turn', async ({ page }) => {
   );
   expect(result).toEqual({ turned: true, foreign: 6, choice: 1 });
 });
+
+test('FB-D5: an update keeps the focus on a page that stays on screen', async ({ page }) => {
+  const field = '<input>';
+  await mountBook(page, { pages: [field, field, field, field], hostWidth: 600 });
+  const focus = () =>
+    page.evaluate(async () => {
+      for (let i = 0; i < 4; i++) await new Promise((resolve) => requestAnimationFrame(resolve));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return document.activeElement?.closest('.stf__item')?.id ?? null;
+    });
+  await page.locator('#p1 input').focus();
+  await page.evaluate(() => {
+    const w = window as unknown as Fixture;
+    w.flipbook.updateFromHtml(
+      ['p0', 'p1', 'p2', 'p3'].map((id) => document.getElementById(id) as HTMLElement),
+    );
+  });
+  expect(await focus()).toBe('p1');
+
+  await page.evaluate(() => {
+    const w = window as unknown as Fixture;
+    w.flipbook.updateFromHtml(['p0', 'p1'].map((id) => document.getElementById(id) as HTMLElement));
+  });
+  expect(await focus()).toBe('p1');
+});
+
+test('FB-D7: in a shadow root the styles of the host win a tie', async ({ page }) => {
+  await mountBook(page, { pages: ['a', 'b'], hostWidth: 600 });
+  const result = await page.evaluate(async () => {
+    const { flipbook } = window as unknown as Fixture;
+    const PageFlip = flipbook.constructor as new (
+      host: Element,
+      options: object,
+    ) => typeof flipbook & {
+      loadFromHTML: (pages: HTMLElement[]) => void;
+    };
+    const outer = document.body.appendChild(document.createElement('div'));
+    const root = outer.attachShadow({ mode: 'open' });
+    root.innerHTML =
+      '<style>.stf__block{user-select:text;-webkit-user-select:text}</style><main></main>';
+    const book = new PageFlip(root.querySelector('main') as Element, { width: 200, height: 300 });
+    book.loadFromHTML([document.createElement('div'), document.createElement('div')]);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    const block = getComputedStyle(root.querySelector('.stf__block') as Element);
+    return [block.userSelect || block.getPropertyValue('-webkit-user-select'), block.position];
+  });
+  // The second is the engine's own: its sheet does apply.
+  expect(result).toEqual(['text', 'absolute']);
+});
+
+test('FB-D6: a booking form keeps its choices, and can be a page itself', async ({ page }) => {
+  const options = '<option>0<option>1<option>2';
+  await mountBook(page, {
+    pages: [
+      `<form><select name="adults">${options}</select><select name="children">${options}</select></form>`,
+      'b',
+    ],
+    options: { flippingTime: 4000 },
+  });
+  const result = await page.evaluate(() => {
+    const w = window as unknown as Fixture;
+    const [adults, children] = Array.from(document.querySelectorAll('select'));
+    (adults as HTMLSelectElement).selectedIndex = 2;
+    (children as HTMLSelectElement).selectedIndex = 1;
+    w.flipbook.flipNext();
+    const copied = Array.from(
+      document.querySelectorAll<HTMLSelectElement>('[data-stf-clone] select'),
+      (el) => el.selectedIndex,
+    );
+    const form = document.createElement('form');
+    form.id = 'form';
+    form.innerHTML = ['matches', 'nextSibling', 'compareDocumentPosition', 'querySelectorAll']
+      .map((name) => `<input name="${name}">`)
+      .join('');
+    const [p0, p1] = ['p0', 'p1'].map((id) => document.getElementById(id) as HTMLElement);
+    w.flipbook.updateFromHtml([form, p0, p1] as HTMLElement[]);
+    w.flipbook.updateFromHtml([p1, form, p0] as HTMLElement[]);
+    return { copied, turned: w.flipbook.flipNext(), again: w.flipbook.flipNext() };
+  });
+  expect(result).toEqual({ copied: [2, 1], turned: true, again: true });
+});

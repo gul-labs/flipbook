@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { addClass, engineDiv, isHtml, removeClass } from '../dom';
+import { addClass, elementOf, engineDiv, isHtml, nodeOf, queryAll, removeClass } from '../dom';
 import { foldPolygon } from '../geometry';
 import type { Point } from '../BasicTypes';
 import { foldFill } from '../Render/pageBackground';
@@ -193,7 +193,7 @@ export class Page {
       // one. There is no correct rendering for a detached leaf, so say so — and
       // say it before anything is cloned or assigned, so a caller that catches
       // this is not left with a half-built copy hanging off the page.
-      const parent = this.element.parentElement;
+      const parent = nodeOf(this.element, 'parentElement');
 
       if (parent === null) {
         throw new PageFlipError(
@@ -248,8 +248,10 @@ export class Page {
       // Controls only: on a custom element (`<my-icon name>`) it is content.
       // The leaf itself may be one.
       const controls = 'input,select,textarea,button,details';
-      if (copied.matches(controls)) copied.removeAttribute('name');
-      for (const control of copied.querySelectorAll(controls)) {
+      if (Element.prototype.matches.call(copied, controls)) {
+        Element.prototype.removeAttribute.call(copied, 'name');
+      }
+      for (const control of queryAll(copied, controls)) {
         Element.prototype.removeAttribute.call(control, 'name');
       }
 
@@ -546,6 +548,11 @@ export class Page {
     this.temporaryCopy?.invalidateDrawCache();
   }
 
+  /** On screen, before the next frame draws it. */
+  public markShown(): void {
+    addClass(this.element, '--shown');
+  }
+
   public getElement(): HTMLElement {
     return this.leaf;
   }
@@ -694,14 +701,7 @@ export class Page {
    * here on those writes go to an element nobody sees.
    */
   public dispose(): void {
-    const { element } = this;
     this.element = engineDiv('item');
-    // A turn that is still running may have drawn this page hard, and the class it
-    // took off for that may be the host's own. One write, after the swap: it can
-    // run the page's own code, and nothing may follow it.
-    if (this.nowDrawingDensity !== this.createdDensity) {
-      element.classList.replace(`--${this.nowDrawingDensity}`, `--${this.createdDensity}`);
-    }
     this.hideTemporaryCopy();
   }
 }
@@ -720,13 +720,17 @@ function copyOf(
 ): HTMLElement | undefined {
   if (source === original) return clone;
 
-  const parent = source.parentElement;
-  if (!parent) return undefined;
-  const parentCopy = copyOf(parent, original, clone);
-  if (parentCopy?.childElementCount !== parent.childElementCount) return undefined;
+  const parent = nodeOf(source, 'parentElement');
+  const parentCopy = parent && copyOf(parent, original, clone);
+  if (!parentCopy) return undefined;
+  const count = elementOf(parent, 'childElementCount');
+  if (elementOf(parentCopy, 'childElementCount') !== count) return undefined;
 
-  const copy = parentCopy.children[[...parent.children].indexOf(source)];
-  return copy?.localName === source.localName ? (copy as HTMLElement) : undefined;
+  const copy = elementOf(parentCopy, 'children')[
+    Array.from(elementOf(parent, 'children')).indexOf(source)
+  ];
+  if (!copy || elementOf(copy, 'localName') !== elementOf(source, 'localName')) return undefined;
+  return copy as HTMLElement;
 }
 
 /**
@@ -743,7 +747,7 @@ function copyLiveState(original: HTMLElement, clone: HTMLElement): Array<() => v
 
   // Every element of the page, as the turn starts: do little for each, and look
   // for the copy only when there is something to bring over.
-  for (const source of [original, ...original.querySelectorAll('*')]) {
+  for (const source of [original, ...queryAll(original, '*')]) {
     try {
       const { scrollLeft: left, scrollTop: top } = source;
       const isSelect = isHtml(source, 'select');
@@ -812,7 +816,7 @@ function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElemen
   }
 
   const embeds = (root: HTMLElement): HTMLElement[] =>
-    Array.from(root.querySelectorAll<HTMLElement>(LIVE_EMBEDS)).filter((el) =>
+    Array.from(queryAll(root, LIVE_EMBEDS)).filter((el): el is HTMLElement =>
       isHtml(el, LIVE_EMBEDS),
     );
   const sources = embeds(original);

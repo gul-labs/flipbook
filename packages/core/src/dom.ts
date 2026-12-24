@@ -20,7 +20,37 @@ export function engineDiv(name: string): HTMLElement {
  * a book inside one, driven from outside, `instanceof` is always false.
  */
 export function isElement(target: EventTarget | null | undefined): target is Element {
-  return (target as Node | null | undefined)?.nodeType === 1;
+  try {
+    return nodeOf(target as Node, 'nodeType') === 1;
+  } catch {
+    // `window`, or nothing at all.
+    return false;
+  }
+}
+
+/**
+ * A `Node` property, read past the node itself. A form's fields shadow the form's
+ * own members (`<input name="nextSibling">`), and a custom element can define one
+ * that throws.
+ */
+export function nodeOf<K extends 'nodeType' | 'nextSibling' | 'parentElement' | 'parentNode'>(
+  node: Node,
+  name: K,
+): Node[K] {
+  return Reflect.get(Node.prototype, name, node);
+}
+
+/** An `Element` property, for the same reason. */
+export function elementOf<K extends 'children' | 'childElementCount' | 'localName'>(
+  element: Element,
+  name: K,
+): Element[K] {
+  return Reflect.get(Element.prototype, name, element);
+}
+
+/** `querySelectorAll`, for the reason given at {@link nodeOf}. */
+export function queryAll(root: Element, selector: string): Iterable<Element> {
+  return Element.prototype.querySelectorAll.call(root, selector);
 }
 
 /**

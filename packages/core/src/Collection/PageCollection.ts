@@ -525,7 +525,13 @@ export class PageCollection {
    * Show current spread
    */
   private showSpread(): void {
-    const spread = at(this.getSpread(), this.currentSpreadIndex);
+    const spreadIndex = this.currentSpreadIndex;
+    const spread = at(this.getSpread(), spreadIndex);
+    // The class a page gets below can run its own code. If that loaded other
+    // pages, this collection is empty; if it turned the book, that turn has shown
+    // and announced a later spread. Either way the rest of this one is stale.
+    const overtaken = (): boolean =>
+      this.pages.length === 0 || this.currentSpreadIndex !== spreadIndex;
     // Named for what it IS — the spread HEAD, the page read first — not for
     // where it lands. It is the left leaf only in a left-bound book; under
     // `rtl` the same index is the RIGHT leaf, and a side-shaped name would
@@ -573,9 +579,7 @@ export class PageCollection {
       const tail = at(this.pages, tailIdx);
 
       this.render.setLeftPage(rtl ? tail : head);
-      // The class the page just got can run its own code. If that loaded other
-      // pages, this collection is empty and the newer one is on screen.
-      if (this.pages.length === 0) return;
+      if (overtaken()) return;
       this.render.setRightPage(rtl ? head : tail);
     } else if (this.render.getOrientation() === Orientation.LANDSCAPE) {
       // A landscape spread holding one leaf is either the front cover — which
@@ -604,7 +608,7 @@ export class PageCollection {
       const onLeft = rtl ? !isTail : isTail;
 
       this.render.setLeftPage(onLeft ? lone : null);
-      if (this.pages.length === 0) return;
+      if (overtaken()) return;
       this.render.setRightPage(onLeft ? null : lone);
     } else {
       // PORTRAIT DOES NOT MIRROR, and this is the trap in "just swap the
@@ -624,6 +628,7 @@ export class PageCollection {
       this.render.setLeftPage(null);
       this.render.setRightPage(at(this.pages, headIdx));
     }
+    if (overtaken()) return;
 
     // Unchanged, and it must be: the spread HEAD is the first page read, in
     // both readings. "Page 5" means the same page whichever way the book binds,
@@ -656,7 +661,7 @@ export class PageCollection {
 
     this.currentPageIndex = headIdx;
 
-    if (changed && this.pages.length > 0) {
+    if (changed) {
       this.app[EMIT_PAGE_INDEX](this.currentPageIndex);
     }
   }
