@@ -1,3 +1,4 @@
+import { attributeOf } from './pageNode';
 import type { PageFlip } from '@gullabs/flipbook-core';
 
 /**
@@ -105,8 +106,11 @@ export interface LeafClassGuard {
  * into the page's flow, and no later turn repaired them. An observer rather
  * than an effect, because a page component may re-render without this binding
  * rendering at all. It runs in a microtask, so before the browser paints.
+ *
+ * `pageFlip().destroy()` tells the binding nothing, but takes the engine's
+ * classes off every leaf, so this hears of it: `onDestroyed`.
  */
-export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
+export function guardLeafClasses(engine: PageFlip, onDestroyed: () => void): LeafClassGuard {
   // Absent in some test and embedded DOMs: the book works, unguarded.
   if (typeof MutationObserver === 'undefined') {
     return { watch: () => undefined, flush: () => undefined, stop: () => undefined };
@@ -122,6 +126,10 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
 
   const repair = (records: MutationRecord[]): void => {
     if (records.length === 0) return;
+    if (engine.isDestroyed()) {
+      onDestroyed();
+      return;
+    }
 
     const history = new Map<Element, Array<Set<string>>>();
     for (const { target, oldValue } of records) {
@@ -134,7 +142,7 @@ export function guardLeafClasses(engine: PageFlip): LeafClassGuard {
     // Most records are the engine's own, once or twice a turn: stop there.
     const repairs: Array<[Element, Set<string>]> = [];
     for (const [leaf, values] of history) {
-      const wanted = engineClassesAfter([...values, tokensOf(leaf.getAttribute('class'))]);
+      const wanted = engineClassesAfter([...values, tokensOf(attributeOf(leaf, 'class'))]);
       if (wanted !== null) repairs.push([leaf, wanted]);
     }
     if (repairs.length === 0) return;

@@ -1119,6 +1119,35 @@ test('a page that takes the focus as it is mounted gives it to the book, not to 
   expect(page.hasAttribute('inert')).toBe(true);
 });
 
+test('a page that loses the focus as it is hidden, just mounted, gives it to the book', () => {
+  // As a browser does it: what becomes `inert` has no focus.
+  class LosesFocus extends HTMLElement {
+    static observedAttributes = ['inert'];
+    attributeChangedCallback(_name: string, _old: string | null, value: string | null): void {
+      if (value !== null) this.querySelector('input')?.blur();
+    }
+  }
+  customElements.define('loses-focus', LosesFocus);
+  const ref = newRef();
+  const Focusing = forwardRef<HTMLElement, { n: number }>(function Focusing({ n }, hostRef) {
+    return createElement('loses-focus', { ref: hostRef }, <input autoFocus={n === 2} />);
+  });
+  const view = render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {Array.from({ length: 6 }, (_, i) => (
+        <Focusing key={i} n={i} />
+      ))}
+    </HTMLFlipBook>,
+  );
+  frames();
+  act(() => void ref.current!.flipNext());
+  frames(5);
+  act(() => void ref.current!.flipNext());
+  const page = view.container.querySelectorAll('input')[2]!.parentElement!;
+  expect(page.classList.contains('stf__item')).toBe(false);
+  expect(document.activeElement).toBe(view.container.firstElementChild);
+});
+
 test('a page the engine has let go of does not show before it is unmounted', () => {
   const ref = newRef();
   const last = new Map<number, string>();
@@ -1638,6 +1667,46 @@ describe('a waiting page that writes its own attributes', () => {
     expectHidden();
     frames();
     expect(page.getAttribute('style')).not.toMatch(/hidden|absolute.*important/);
+  });
+
+  test.each([
+    ['none', 'important'],
+    ['none', ''],
+    ['grid', 'important'],
+    ['grid', ''],
+    ['', ''],
+  ])('gets its own `display: %s` back (%s)', (value, priority) => {
+    const page = document.body.appendChild(document.createElement('div'));
+    page.style.setProperty('display', value, priority);
+    const before = page.getAttribute('style');
+    const waiting = waitingPages();
+    waiting.hide([page]);
+    waiting.hide([page]);
+    expect(page.style.getPropertyValue('display')).toBe('none');
+    expect(page.style.getPropertyPriority('display')).toBe('important');
+    waiting.release();
+    expect(page.style.getPropertyValue('display')).toBe(value);
+    expect(page.style.getPropertyPriority('display')).toBe(priority);
+    expect(page.getAttribute('style') ?? '').toBe(before ?? '');
+    page.remove();
+  });
+
+  test('is hidden and shown whatever attribute methods it has of its own', () => {
+    const page = document.body.appendChild(document.createElement('div'));
+    const own = ['hasAttribute', 'getAttribute', 'setAttribute', 'removeAttribute'];
+    for (const name of own) {
+      Object.defineProperty(page, name, {
+        get: () => {
+          throw new Error(name);
+        },
+      });
+    }
+    const waiting = waitingPages();
+    waiting.hide([page]);
+    expect(page.matches('[inert]')).toBe(true);
+    waiting.release();
+    expect(page.matches('[inert], [style]')).toBe(false);
+    page.remove();
   });
 
   test('past the limit gets its own visibility and position back with its next write', async () => {

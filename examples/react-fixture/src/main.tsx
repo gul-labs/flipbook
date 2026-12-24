@@ -9,6 +9,9 @@ import {
   createRef,
   forwardRef,
   StrictMode,
+  useEffect,
+  useLayoutEffect,
+  useRef,
   useState,
   type ComponentProps,
   type HTMLAttributes,
@@ -30,6 +33,8 @@ export interface BookConfig {
   where?: 'page' | 'iframe' | 'shadow root';
   /** A `page` prop that starts here and follows `onPageChange`. */
   controlledFrom?: number;
+  /** An input on the page the book is at, that takes the focus as it is mounted. */
+  editor?: 'autoFocus' | 'useLayoutEffect' | 'useEffect';
   /** Render from inside `onPageChange`, as a store or a router can have it. */
   renderAtOnce?: boolean;
   /** Call `flipNext()` from the first `onPageChange`. */
@@ -69,6 +74,18 @@ function burn(ms: number): void {
 
 const setters = new Map<number, (own: HTMLAttributes<HTMLDivElement>) => void>();
 
+function Editor({ by }: { by: NonNullable<BookConfig['editor']> }) {
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => {
+    if (by === 'useLayoutEffect') input.current?.focus();
+  }, [by]);
+  useEffect(() => {
+    if (by === 'useEffect') input.current?.focus();
+  }, [by]);
+  // eslint-disable-next-line jsx-a11y/no-autofocus -- what is tested
+  return <input aria-label="editor" autoFocus={by === 'autoFocus'} ref={input} />;
+}
+
 const LabPage = forwardRef<HTMLDivElement, { n: number; cost: number; at?: number }>(
   function LabPage({ n, cost, at }, ref) {
     const [own, setOwn] = useState<HTMLAttributes<HTMLDivElement>>({});
@@ -85,6 +102,7 @@ const LabPage = forwardRef<HTMLDivElement, { n: number; cost: number; at?: numbe
         >
           go {n}
         </button>
+        {config.editor !== undefined && at === n && n > 0 && <Editor by={config.editor} />}
       </div>
     );
   },

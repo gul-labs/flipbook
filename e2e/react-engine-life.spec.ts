@@ -284,3 +284,18 @@ for (const turn of ['turnToPage', 'flipNext'] as const) {
     });
   }
 }
+
+// Not with `flippingTime: 0`: the engine shows that page with its next frame, and
+// no browser focuses what is `visibility: hidden`. As in 3.2.3.
+for (const editor of ['autoFocus', 'useLayoutEffect', 'useEffect'] as const) {
+  test(`an editor on the page turned to takes the focus by ${editor}`, async ({ lab }) => {
+    await lab.open({ count: 6, controlledFrom: 0, editor, props: { flippingTime: 200 } }, 'real');
+    await lab.page.getByRole('button', { name: 'go 0' }).focus();
+    await lab.page.evaluate(() => void window.lab.book().flipNext());
+    await expect.poll(() => lab.at()).toBe(1);
+    await expect(lab.page.getByLabel('editor')).toBeFocused();
+    await lab.page.waitForTimeout(100);
+    await expect(lab.page.getByLabel('editor')).toBeFocused();
+    expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1]);
+  });
+}

@@ -1,4 +1,4 @@
-import { holds, parentOf } from './pageNode';
+import { attributeOf, dropAttribute, holds, makeInert, parentOf } from './pageNode';
 
 /**
  * Page elements that are in the engine's block without being the engine's: the
@@ -74,7 +74,7 @@ export function waitingPages(): WaitingPages {
   const cover = (page: HTMLElement, state: Hidden): boolean => {
     const display = read(page, 'display');
     const shown = display.value !== 'none' || display.priority !== 'important';
-    const reachable = !page.hasAttribute('inert');
+    const reachable = attributeOf(page, 'inert') === null;
     if (!shown && !reachable) return false;
     if (shown) state.display = display;
     if (state.outOfSight !== null) {
@@ -90,7 +90,7 @@ export function waitingPages(): WaitingPages {
       return true;
     }
     if (shown) page.style.setProperty('display', 'none', 'important');
-    if (reachable) page.setAttribute('inert', '');
+    if (reachable) makeInert(page);
     state.undone += 1;
     return true;
   };
@@ -128,8 +128,8 @@ export function waitingPages(): WaitingPages {
       hidden.delete(page);
       page.style.setProperty('display', own.display.value, own.display.priority);
       backInSight(page, own);
-      if (page.getAttribute('style') === '') page.removeAttribute('style');
-      page.removeAttribute('inert');
+      if (attributeOf(page, 'style') === '') dropAttribute(page, 'style');
+      dropAttribute(page, 'inert');
     }
     // What a page did to another as it was released goes unheard after this.
     coverAll();
@@ -153,7 +153,8 @@ export function waitingPages(): WaitingPages {
       for (const page of pages) {
         if (hidden.has(page)) continue;
         hidden.set(page, {
-          display: { value: '', priority: '' },
+          // Now: one that is hidden just like this already is not written to.
+          display: read(page, 'display'),
           // The first time it is hidden undoes nothing.
           undone: -1,
           outOfSight: null,

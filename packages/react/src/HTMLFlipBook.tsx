@@ -33,7 +33,7 @@ import { isDevelopment } from './development';
 import { focusIn, treesAround } from './focus';
 import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
-import { holds, isAttached, parentOf } from './pageNode';
+import { dropAttribute, holds, isAttached, makeInert, parentOf } from './pageNode';
 import { waitingPages, type WaitingPages } from './waitingPages';
 import type {
   FlipBookHandle,
@@ -87,7 +87,7 @@ const turnsAnimate = (engine: PageFlip): boolean => {
 
 /** That a turn found the focus on a page, until the render that follows it. */
 interface Rescue {
-  /** Whether the focus has been anywhere but on the pages of this book since. */
+  /** Whether the focus has been anywhere but on a page that is away since. */
   cancelled: boolean;
   /** Stop listening. */
   stop: () => void;
@@ -688,9 +688,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      *   are to be the ones rendered for the new page. The browser may have been
      *   first by then, without a word: hence the record made on the turn;
      * - from a control on a page that is away;
-     * - or from nothing, if a page had it at the turn and nothing else has had it
-     *   since, in any tree around the book. Also if the book is back on that page:
-     *   the browser does not give back what it took.
+     * - or from nothing, if a page had it at the turn and nothing but a page that
+     *   is away has had it since, in any tree around the book. Also if the book is
+     *   back on that page: the browser does not give back what it took.
      *
      * It never focuses anything but its own root: what the consumer does in
      * `focus` and `blur` listeners would answer that.
@@ -705,14 +705,32 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const host = pageHostRef.current;
       return host !== null && holds(host, element);
     }, []);
+    /** Whether it is on a page of the book that is out of sight. */
+    const isAway = useCallback(
+      (element: Element | null): boolean => {
+        const engine = engineRef.current;
+        if (!isOnPage(element) || engine === null || engine.isDestroyed()) return false;
+        const index = pagesIn(engine).findIndex((page) => page !== null && holds(page, element));
+        // One that is not the engine's is out of sight only if it waits.
+        return index === -1
+          ? waiting.current?.hides(element) === true
+          : !engine.getVisiblePages().includes(index);
+      },
+      [isOnPage],
+    );
+    /** Hear and do nothing more about the last turn. */
+    const dropRescue = useCallback((): void => {
+      rescue.current?.stop();
+      rescue.current = null;
+    }, []);
     const recordFocus = useCallback((): void => {
       const root = rootRef.current;
       if (root === null || !isAttached(root)) return;
       const trees = treesAround(root);
       if (!isOnPage(focusIn(trees) ?? null)) return;
-      rescue.current?.stop();
+      dropRescue();
       const follow = (): void => {
-        if (!isOnPage(focusIn(trees) ?? null)) own.cancelled = true;
+        if (!isAway(focusIn(trees) ?? null)) own.cancelled = true;
       };
       // To a shadow host around the book, which no `focusin` tells of.
       const leave = (event: Event): void => {
@@ -731,31 +749,21 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       rescue.current = own;
       for (const { tree } of trees) tree.addEventListener('focusin', follow, true);
       trees[0]?.tree.addEventListener('focusout', leave, true);
-    }, [isOnPage]);
+    }, [isOnPage, isAway, dropRescue]);
     const settleFocus = useCallback((): void => {
       const own = rescue.current;
-      own?.stop();
-      rescue.current = null;
+      dropRescue();
       const root = rootRef.current;
       if (root === null || !isAttached(root)) return;
       const focused = focusIn(treesAround(root));
       if (focused === undefined) return;
-      if (focused === null) {
-        if (own === null || own.cancelled) return;
-      } else {
-        const engine = engineRef.current;
-        if (!isOnPage(focused) || engine === null || engine.isDestroyed()) return;
-        const index = pagesIn(engine).findIndex((page) => page !== null && holds(page, focused));
-        // One that is not the engine's is out of sight only if it waits.
-        const isAway =
-          index === -1
-            ? waiting.current?.hides(focused) === true
-            : !engine.getVisiblePages().includes(index);
-        if (!isAway) return;
-      }
+      // A control that has the focus now is judged by itself, as in 3.2.3.
+      if (focused === null ? own === null || own.cancelled : !isAway(focused)) return;
       root.focus({ preventScroll: true });
-    }, [isOnPage]);
-    useEffect(() => () => rescue.current?.stop(), []);
+    }, [isAway, dropRescue]);
+    // Also when `<Activity>` hides the book: what happens until it is shown again
+    // goes unheard.
+    useEffect(() => dropRescue, [dropRescue]);
     /** Hide every page React has mounted, but for those the engine holds. */
     const hideAllBut = useCallback(
       (nodes: readonly HTMLElement[]): void => {
@@ -848,32 +856,36 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       [sendHome],
     );
     const retiredRef = useRef(false);
-    const retireIfDestroyed = useCallback((engine: PageFlip): boolean => {
-      if (!engine.isDestroyed()) return false;
-      retiredRef.current = true;
-      stopPresses.current?.();
-      leafClasses.current?.stop();
-      waiting.current?.release();
-      loadedNodes.current = null;
-      if (engineRef.current === engine) {
-        engineRef.current = null;
-      }
-      if (rootRef.current !== null) {
-        restoreOwnStyle(rootRef.current, builtStyle.current, styleHold.current, HOST_STYLES);
-      }
-      pageHostRef.current = null;
-      setPageHost(null);
-      setPageCount(0);
-      setEnginePage(0);
-      setAnnounced('');
-      onPagesChangedHold.current?.({
-        page: 0,
-        pageCount: 0,
-        orientation: 'landscape',
-        visiblePages: [],
-      });
-      return true;
-    }, []);
+    const retireIfDestroyed = useCallback(
+      (engine: PageFlip): boolean => {
+        if (!engine.isDestroyed()) return false;
+        retiredRef.current = true;
+        stopPresses.current?.();
+        dropRescue();
+        leafClasses.current?.stop();
+        waiting.current?.release();
+        loadedNodes.current = null;
+        if (engineRef.current === engine) {
+          engineRef.current = null;
+        }
+        if (rootRef.current !== null) {
+          restoreOwnStyle(rootRef.current, builtStyle.current, styleHold.current, HOST_STYLES);
+        }
+        pageHostRef.current = null;
+        setPageHost(null);
+        setPageCount(0);
+        setEnginePage(0);
+        setAnnounced('');
+        onPagesChangedHold.current?.({
+          page: 0,
+          pageCount: 0,
+          orientation: 'landscape',
+          visiblePages: [],
+        });
+        return true;
+      },
+      [dropRescue],
+    );
     /**
      * The rendered leaves, STAMPED with the generation they were built for.
      * R-1b.
@@ -1492,7 +1504,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
             notify('onPageChange', e.data);
           } finally {
             // In the same render as what the consumer has set, and not in one that
-            // it forces from inside its handler: it may yet turn the book back.
+            // its handler forces: it may yet turn the book back. But a turn that
+            // it makes inside `flushSync` is rendered there, and counts this one
+            // in, so the focus can move before the handler is done. As in 3.2.3.
             setRenderedTurns(turns.current);
           }
         });
@@ -1598,7 +1612,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       builtStyle.current = style;
       retiredRef.current = false;
       engineRef.current = engine;
-      const guard = guardLeafClasses(engine);
+      const guard = guardLeafClasses(engine, dropRescue);
       leafClasses.current = guard;
       handlersBoundRef.current = false;
       firstControlledApply.current = true;
@@ -1994,13 +2008,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * focus-order failure outranks a search convenience — and the pages are
      * visually hidden anyway, so finding text on them was already misleading.
      */
-    const inertable = useRef<readonly HTMLElement[]>([]);
-    /** The nodes belong to the consumer; leave none of ours behind. */
-    const leaveNoneInert = useCallback((): void => {
-      for (const node of inertable.current) node.removeAttribute('inert');
-      inertable.current = [];
-    }, []);
-    useEffect(() => leaveNoneInert, [pageHost, leaveNoneInert]);
     useEffect(() => {
       turnedOnBlur.current = false;
       // Another render follows, with what the consumer makes of the turn: first
@@ -2012,24 +2019,12 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (turnedOnBlur.current) return;
       // Before the collection loads there is no spread yet, and inerting every
       // leaf for that one commit would blank the tab order of a mounting book.
-      if (!pageHost || pageCount <= 0) {
-        // Or a consumer emptied the engine, which let go of all of them.
-        leaveNoneInert();
-        return;
-      }
+      if (!pageHost || pageCount <= 0) return;
 
-      // The pages the engine holds, which are not yet the rendered ones while a
-      // turn keeps the lazy window waiting. This runs on every render, for the
-      // sake of a page that lost the attribute, so it writes only what differs.
+      // The pages the engine holds, and not the rendered ones as in 3.2.3: those
+      // are not yet the engine's while a turn keeps the lazy window waiting.
       const nodes = loadedNodes.current ?? [];
       if (nodes.length === 0) return;
-      if (inertable.current !== nodes) {
-        // One that is still mounted is waiting, and hidden with this too.
-        for (const node of inertable.current) {
-          if (!isAttached(node)) node.removeAttribute('inert');
-        }
-        inertable.current = nodes;
-      }
 
       const visible = new Set(visiblePages);
 
@@ -2055,19 +2050,17 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        * still land on <body>.
        */
       nodes.forEach((node, index) => {
-        if (visible.has(index)) node.removeAttribute('inert');
-        else if (!node.hasAttribute('inert')) node.setAttribute('inert', '');
+        if (visible.has(index)) dropAttribute(node, 'inert');
+        else makeInert(node);
       });
-    }, [
-      pages,
-      visiblePages,
-      pageCount,
-      pageHost,
-      loads,
-      leaveNoneInert,
-      renderedTurns,
-      settleFocus,
-    ]);
+
+      // Before the effects of the render that follows, and so also while the
+      // guard above waits: a control on the page turned to may take the focus as
+      // it is mounted. And the nodes belong to the consumer.
+      return () => {
+        for (const node of nodes) dropAttribute(node, 'inert');
+      };
+    }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus]);
 
     useEffect(() => {
       const engine = engineRef.current;

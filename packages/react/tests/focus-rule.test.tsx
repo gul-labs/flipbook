@@ -6,7 +6,19 @@
  *
  * Outside `act`, which would hold back what React renders in between.
  */
-import { createElement, createRef, StrictMode, useState, type ReactNode } from 'react';
+import {
+  Activity,
+  createElement,
+  createRef,
+  startTransition,
+  StrictMode,
+  use,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -24,6 +36,8 @@ let clock = 0;
 let roots: Root[] = [];
 
 beforeEach(() => {
+  // A case that checks nothing is not one.
+  expect.hasAssertions();
   environment.IS_REACT_ACT_ENVIRONMENT = false;
   // One page wide.
   for (const [i, value] of [300, 300].entries()) {
@@ -134,7 +148,7 @@ interface Case {
   /** In each `blur` of the input. */
   onBlur?: (book: FlipBookHandle, elsewhere: HTMLElement) => boolean;
   events: Event[];
-  focus: 'book' | 'input' | 'elsewhere';
+  focus: 'book' | 'input' | 'elsewhere' | 'BODY';
 }
 const cases: Record<string, Case> = {
   nothing: { events: [1, 'blur on 1'], focus: 'book' },
@@ -193,7 +207,7 @@ const cases: Record<string, Case> = {
   'destroys the book': {
     onTurn: ({ book }) => book.destroy(),
     events: [1],
-    focus: 'book',
+    focus: 'BODY',
   },
 };
 const turns = {
@@ -807,7 +821,9 @@ describe('through two trees', () => {
         const outside = button();
         const around = within(outer, document.body);
         const inside = within(inner, around);
-        const hosts = [hostOf(around), hostOf(inside)].filter((host) => host !== null);
+        const hosts = [...new Set([hostOf(around), hostOf(inside)])].filter(
+          (host) => host !== null,
+        );
         for (const host of hosts) host.tabIndex = -1;
         const { mount, book, root } = await bookWith(
           () => <p />,
@@ -848,17 +864,265 @@ describe('through two trees', () => {
         expect(await turn()).toEqual({ taken: 0, focused: outside });
       });
 
-      test.each([false, true])('each shadow host keeps it (removed: %s)', async (removes) => {
-        for (const which of [0, 1]) {
-          const { turn, hosts } = await open((input) => {
-            if (removes) input.remove();
-            hosts[which]?.focus();
-          });
-          const host = hosts[which];
-          if (host === undefined) continue;
-          expect(await turn()).toEqual({ taken: 0, focused: host });
-        }
-      });
+      // From the outside in, as `hosts`.
+      const shadows = [outer, inner].filter((tree) => tree === 'shadow root');
+      const kept = shadows.flatMap((_, which) =>
+        [false, true].map((removes) => ({ which, removes })),
+      );
+      if (kept.length > 0) {
+        test.each(kept)(
+          'shadow host $which keeps it (removed: $removes)',
+          async ({ which, removes }) => {
+            const { turn, hosts } = await open((input) => {
+              if (removes) input.remove();
+              hosts[which]!.focus();
+            });
+            expect(hosts).toHaveLength(shadows.length);
+            expect(await turn()).toEqual({ taken: 0, focused: hosts[which] });
+          },
+        );
+      }
     },
   );
+});
+
+/** As a browser would: `focus()` does nothing for what is `inert`. */
+const focusIfReachable = (element: HTMLElement | null) => {
+  if (element?.closest('[inert]') === null) element.focus();
+};
+
+/** A book of three pages, and what is on them for the page it is at. */
+async function openBook(
+  pageAt: (n: number, at: number) => ReactNode,
+  {
+    controlled = false,
+    strict = false,
+    flippingTime = 0,
+    onTurn = (() => {}) as (page: number) => void,
+    around = (book: ReactNode) => book,
+    host = document.body as ParentNode,
+  } = {},
+) {
+  const mount = host.appendChild(document.createElement('div'));
+  const root = createRoot(mount);
+  roots.push(root);
+  const ref = createRef<FlipBookHandle>();
+  const events: number[] = [];
+  const App = () => {
+    const [at, setAt] = useState(0);
+    return (
+      <HTMLFlipBook
+        width={300}
+        height={300}
+        flippingTime={flippingTime}
+        ref={ref}
+        {...(controlled ? { page: at } : {})}
+        onPageChange={({ page }) => {
+          events.push(page);
+          setAt(page);
+          onTurn(page);
+        }}
+      >
+        {[0, 1, 2].map((n) => (
+          <div key={n}>{pageAt(n, at)}</div>
+        ))}
+      </HTMLFlipBook>
+    );
+  };
+  const render = () => {
+    const ui = around(<App />);
+    root.render(strict ? <StrictMode>{ui}</StrictMode> : ui);
+  };
+  render();
+  await settled();
+  return {
+    mount,
+    book: ref.current!,
+    events,
+    render,
+    root: mount.firstElementChild as HTMLElement,
+  };
+}
+
+const Editor = ({ by, leaves = false }: { by: 'layout' | 'passive'; leaves?: boolean }) => {
+  const input = useRef<HTMLInputElement>(null);
+  const take = () => {
+    focusIfReachable(input.current);
+    if (leaves) input.current!.blur();
+  };
+  useLayoutEffect(() => {
+    if (by === 'layout') take();
+  });
+  useEffect(() => {
+    if (by === 'passive') take();
+  });
+  return <input data-editor="" ref={input} />;
+};
+
+describe.each(
+  [false, true].flatMap((controlled) =>
+    [false, true].flatMap((strict) =>
+      (['layout', 'passive'] as const).map((by) => ({ controlled, strict, by })),
+    ),
+  ),
+)(
+  'an editor on the page turned to, by a $by effect (controlled: $controlled, StrictMode: $strict)',
+  ({ controlled, strict, by }) => {
+    test.each(Object.keys(turns) as Array<keyof typeof turns>)(
+      'has the focus after %s',
+      async (turn) => {
+        const { mount, book, root, events } = await openBook(
+          (n, at) => (n === 0 ? <input /> : n === 1 && at === 1 ? <Editor by={by} /> : n),
+          { controlled, strict, flippingTime: turns[turn].flippingTime },
+        );
+        const taken = vi.spyOn(root, 'focus');
+        mount.querySelector('input')!.focus();
+        turns[turn].turn(book);
+        await settled();
+        expect(events).toEqual([1]);
+        expect(document.activeElement).toBe(mount.querySelector('[data-editor]'));
+        expect(taken).not.toHaveBeenCalled();
+        const inert = [...mount.querySelectorAll('.stf__item')].map((p) => p.hasAttribute('inert'));
+        expect(inert).toEqual([true, false, true]);
+      },
+    );
+  },
+);
+
+test('a focus that has been on the page turned to, and is on nothing, stays there', async () => {
+  const { mount, book } = await openBook((n) => <input data-n={n} />, {
+    onTurn: () => {
+      const arrived = mount.querySelector<HTMLElement>('[data-n="1"]')!;
+      arrived.focus();
+      arrived.blur();
+    },
+  });
+  mount.querySelector('input')!.focus();
+  book.turnToPage(1);
+  await settled();
+  expect(document.activeElement).toBe(document.body);
+});
+
+test.each(jumps.flatMap(([name, jump]) => [false, true].map((strict) => ({ name, jump, strict }))))(
+  'a book hidden by `<Activity>` as it turns, by $name, wants nothing when shown again (StrictMode: $strict)',
+  async ({ jump, strict }) => {
+    const outside = button();
+    let mode: 'visible' | 'hidden' = 'visible';
+    const { mount, book, render, root } = await openBook((n) => <input data-n={n} />, {
+      strict,
+      around: (ui) => <Activity mode={mode}>{ui}</Activity>,
+      onTurn: () => {
+        mode = 'hidden';
+        flushSync(render);
+      },
+    });
+    const taken = vi.spyOn(root, 'focus');
+    mount.querySelector('input')!.focus();
+    jump(book);
+    await settled();
+    outside.focus();
+    outside.blur();
+    mode = 'visible';
+    render();
+    await settled();
+    expect(taken).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.body);
+  },
+);
+
+test.each([
+  [
+    'throws',
+    () => {
+      throw new Error('own getter');
+    },
+  ],
+  ['is not a method', () => document.body],
+] as const)('a page with an own member that %s has the focus taken off it', async (what, own) => {
+  const name = `own-members-${what.replace(/ /g, '-')}`;
+  class OwnMembers extends HTMLElement {}
+  for (const member of ['hasAttribute', 'getAttribute', 'setAttribute', 'removeAttribute']) {
+    Object.defineProperty(OwnMembers.prototype, member, { get: own });
+  }
+  customElements.define(name, OwnMembers);
+  const mount = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(mount);
+  roots.push(root);
+  const ref = createRef<FlipBookHandle>();
+  const events: number[] = [];
+  root.render(
+    <HTMLFlipBook
+      width={300}
+      height={300}
+      flippingTime={0}
+      ref={ref}
+      onPageChange={({ page }) => events.push(page)}
+    >
+      {createElement(name, { key: 0 }, <input />)}
+      <div key="1">1</div>
+    </HTMLFlipBook>,
+  );
+  await settled();
+  mount.querySelector('input')!.focus();
+  ref.current!.turnToPage(1);
+  await settled();
+  expect(events).toEqual([1]);
+  expect(mount.querySelector(name)!.matches('[inert]')).toBe(true);
+  expect(document.activeElement).toBe(mount.firstElementChild);
+});
+
+test.each([
+  ['ref.destroy()', (book: FlipBookHandle) => book.destroy()],
+  ['pageFlip().destroy()', (book: FlipBookHandle) => book.pageFlip()!.destroy()],
+] as const)('%s during a suspended turn leaves nothing listening', async (_name, destroy) => {
+  const shadow = document.body
+    .appendChild(document.createElement('div'))
+    .attachShadow({ mode: 'closed' });
+  let resolve = () => {};
+  const loading = new Promise<void>((done) => (resolve = done));
+  const Loads = () => {
+    use(loading);
+    return <p>loaded</p>;
+  };
+  const { mount, book, root } = await openBook(
+    (n, at) => (n === 0 ? <input /> : n === 1 && at === 1 ? <Loads /> : n),
+    { host: shadow },
+  );
+  const listening = new Set<string>();
+  for (const [name, tree] of [
+    ['document', document],
+    ['shadow', shadow],
+  ] as const) {
+    const { addEventListener: add, removeEventListener: remove } = EventTarget.prototype;
+    vi.spyOn(tree, 'addEventListener').mockImplementation((...args: unknown[]) => {
+      listening.add(`${name} ${args[0] as string}`);
+      add.apply(tree, args as Parameters<typeof add>);
+    });
+    vi.spyOn(tree, 'removeEventListener').mockImplementation((...args: unknown[]) => {
+      listening.delete(`${name} ${args[0] as string}`);
+      remove.apply(tree, args as Parameters<typeof remove>);
+    });
+  }
+  mount.querySelector('input')!.focus();
+  startTransition(() => void book.turnToPage(1));
+  await settled();
+  expect([...listening].sort()).toEqual(['document focusin', 'shadow focusin', 'shadow focusout']);
+  const taken = vi.spyOn(root, 'focus');
+  destroy(book);
+  await Promise.resolve();
+  expect([...listening]).toEqual([]);
+  resolve();
+  await settled();
+  expect(taken).not.toHaveBeenCalled();
+});
+
+test('a book that is destroyed as it turns takes no focus, also where React renders at once', async () => {
+  const { mount, book, root } = await openBook((n) => <input data-n={n} />, {
+    onTurn: () => book.pageFlip()!.destroy(),
+  });
+  const taken = vi.spyOn(root, 'focus');
+  mount.querySelector('input')!.focus();
+  flushSync(() => void book.turnToPage(1));
+  await settled();
+  expect(taken).not.toHaveBeenCalled();
 });

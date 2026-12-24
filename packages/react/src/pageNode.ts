@@ -11,3 +11,16 @@ export const isAttached = (page: Node): boolean => get(Node.prototype, 'isConnec
 
 export const holds = (page: Node, node: Node | null): boolean =>
   Node.prototype.contains.call(page, node);
+
+/** An attribute of it, or `null`. */
+export const attributeOf = (page: Element, name: string): string | null =>
+  Element.prototype.getAttribute.call(page, name);
+
+export const dropAttribute = (page: Element, name: string): void => {
+  Element.prototype.removeAttribute.call(page, name);
+};
+
+/** Out of reach: of the pointer, the Tab key and `focus()`. */
+export const makeInert = (page: Element): void => {
+  Element.prototype.setAttribute.call(page, 'inert', '');
+};
