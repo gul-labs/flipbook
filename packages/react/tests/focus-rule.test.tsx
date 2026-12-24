@@ -1,8 +1,8 @@
 /**
  * Where the focus goes when the page that has it turns away: the rule at
- * `rescue` in `HTMLFlipBook.tsx`, as a table. The book takes the focus at the
- * end of the task, if the page is still away and the focus has gone nowhere else.
- * It gives it to nothing but its own root.
+ * `rescue` in `HTMLFlipBook.tsx`, as a table. The book takes the focus with the
+ * render that follows the turn, if the page is still away and the focus has gone
+ * nowhere else. It gives it to nothing but its own root.
  *
  * Outside `act`, which would hold back what React renders in between.
  */
@@ -49,9 +49,9 @@ afterEach(() => {
   environment.IS_REACT_ACT_ENVIRONMENT = actEnvironment;
 });
 
-/** Until the book rests and React has nothing left to render. */
+/** Until the book rests and React has nothing left to render, on a busy machine too. */
 async function settled(): Promise<void> {
-  for (let quiet = 0; quiet < 3;) {
+  for (let quiet = 0; quiet < 10;) {
     await new Promise((resolve) => setTimeout(resolve));
     quiet = queued.size > 0 ? 0 : quiet + 1;
     clock += 40;
@@ -91,18 +91,33 @@ const button = () => document.body.appendChild(document.createElement('button'))
 const shadowIn = (parent: ParentNode): ShadowRoot =>
   parent.appendChild(document.createElement('div')).attachShadow({ mode: 'closed' });
 
+/** The trees from the document's own to the one `node` is in, without the first. */
+const treesTo = (node: Node): Array<Document | ShadowRoot> => {
+  const trees: Array<Document | ShadowRoot> = [];
+  for (let tree = node.getRootNode() as Document | ShadowRoot; tree !== document;) {
+    trees.unshift(tree);
+    tree = (
+      tree.nodeType === 9
+        ? (tree as Document).defaultView!.frameElement!
+        : (tree as ShadowRoot).host
+    ).getRootNode() as Document | ShadowRoot;
+  }
+  return trees;
+};
+
 /** The element that has the focus, through every tree. */
 const focusedInAll = (trees: ReadonlyArray<Document | ShadowRoot>): Element | null => {
   let active = document.activeElement;
   for (const tree of trees) {
     const outer = tree.nodeType === 9 ? (tree as Document).defaultView!.frameElement : null;
     const host = outer ?? (tree as ShadowRoot).host;
-    if (active === host) active = tree.activeElement;
+    if (active === host) active = tree.activeElement ?? host;
   }
   return active;
 };
 
-type Event = number | boolean | 'blur';
+/** A `blur` handler logs the page it was rendered for. */
+type Event = number | boolean | 'blur' | `blur on ${number}`;
 const lastPage = (events: readonly Event[]): number | undefined => {
   const pages = events.filter((event): event is number => typeof event === 'number');
   return pages[pages.length - 1];
@@ -122,8 +137,8 @@ interface Case {
   focus: 'book' | 'input' | 'elsewhere';
 }
 const cases: Record<string, Case> = {
-  nothing: { events: [1, 'blur'], focus: 'book' },
-  'renders at once': { onTurn: ({ render }) => render(), events: [1, 'blur'], focus: 'book' },
+  nothing: { events: [1, 'blur on 1'], focus: 'book' },
+  'renders at once': { onTurn: ({ render }) => render(), events: [1, 'blur on 1'], focus: 'book' },
   'turns back': {
     onTurn: ({ book }) => void book.turnToPage(0),
     events: [1, 0],
@@ -139,18 +154,18 @@ const cases: Record<string, Case> = {
   },
   'turns on as the input loses the focus': {
     onBlur: (book) => book.turnToPage(3),
-    events: [1, 'blur', 3, true],
+    events: [1, 'blur on 1', 3, true],
     focus: 'book',
   },
   'renders at once, and turns on as the input loses the focus': {
     onTurn: ({ render }) => render(),
     onBlur: (book) => book.turnToPage(3),
-    events: [1, 'blur', 3, true],
+    events: [1, 'blur on 1', 3, true],
     focus: 'book',
   },
   'turns back as the input loses the focus': {
     onBlur: (book) => book.turnToPage(0),
-    events: [1, 'blur', 0, true],
+    events: [1, 'blur on 1', 0, true],
     focus: 'book',
   },
   'turns back as the input loses the focus, and then focuses something else': {
@@ -158,12 +173,12 @@ const cases: Record<string, Case> = {
       queueMicrotask(() => elsewhere.focus());
       return book.turnToPage(0);
     },
-    events: [1, 'blur', 0, true],
+    events: [1, 'blur on 1', 0, true],
     focus: 'elsewhere',
   },
   'focuses something else': {
     onTurn: ({ elsewhere }) => elsewhere.focus(),
-    events: [1, 'blur'],
+    events: [1, 'blur on 0'],
     focus: 'elsewhere',
   },
   'removes the input': { onTurn: ({ removeInput }) => removeInput(), events: [1], focus: 'book' },
@@ -199,7 +214,7 @@ describe.each(Object.keys(scopes) as Array<keyof typeof scopes>)('in a(n) %s', (
         // The engine refuses a turn from inside an instant jump, so there is no way
         // back from this one, and it goes like any other.
         const refused = turn === 'turnToPage(1)' && name.endsWith('turns back');
-        const expected: Case = refused ? { ...own, events: [1, 'blur'], focus: 'book' } : own;
+        const expected: Case = refused ? { ...own, events: [1, 'blur on 1'], focus: 'book' } : own;
         const { host, elsewhere: outside } = scopes[scope]();
         const elsewhere = outside ?? document.querySelector('button')!;
         const mount = host.ownerDocument.createElement('div');
@@ -211,7 +226,7 @@ describe.each(Object.keys(scopes) as Array<keyof typeof scopes>)('in a(n) %s', (
         let follow = (): void => {};
         let inertInTurn = false;
 
-        const Input = () => {
+        const Input = ({ page }: { page: number }) => {
           const [shown, setShown] = useState(true);
           removeInput = () => {
             flushSync(() => {
@@ -220,7 +235,7 @@ describe.each(Object.keys(scopes) as Array<keyof typeof scopes>)('in a(n) %s', (
             });
           };
           const onBlur = () => {
-            events.push('blur');
+            events.push(`blur on ${page}`);
             if (expected.onBlur) events.push(expected.onBlur(ref.current!, elsewhere));
           };
           return shown ? <input onBlur={onBlur} /> : null;
@@ -258,7 +273,7 @@ describe.each(Object.keys(scopes) as Array<keyof typeof scopes>)('in a(n) %s', (
               }}
             >
               {[0, 1, 2, 3, 4, 5].map((n) => (
-                <div key={n}>{n === 0 ? <Input /> : n}</div>
+                <div key={n}>{n === 0 ? <Input page={page} /> : n}</div>
               ))}
             </HTMLFlipBook>
           );
@@ -284,16 +299,7 @@ describe.each(Object.keys(scopes) as Array<keyof typeof scopes>)('in a(n) %s', (
         turns[turn].turn(ref.current!);
         await settled();
 
-        const trees: Array<Document | ShadowRoot> = [];
-        for (let tree = mount.getRootNode() as Document | ShadowRoot; tree !== document;) {
-          trees.unshift(tree);
-          tree = (
-            tree.nodeType === 9
-              ? (tree as Document).defaultView!.frameElement!
-              : (tree as ShadowRoot).host
-          ).getRootNode() as Document | ShadowRoot;
-        }
-        const focused = focusedInAll(trees);
+        const focused = focusedInAll(treesTo(mount));
         const names = new Map<Element | null, string>([
           [bookRoot, 'book'],
           [input, 'input'],
@@ -594,4 +600,265 @@ describe.each(jumps)('found in review, by %s', (name, jump) => {
     expect(document.activeElement).toBe(root);
     expect(asked).not.toHaveBeenCalled();
   });
+
+  test('a focus that the browser takes, and the book is turned back for, is the book’s', async () => {
+    const { mount, book, log, root } = await bookWith((own, events) => (
+      <input
+        onBlur={() => {
+          events.push('blur');
+          own().turnToPage(0);
+        }}
+      />
+    ));
+    const input = mount.querySelector('input')!;
+    input.focus();
+    jump(book());
+    // As a browser does with the frame, before the render that follows.
+    input.blur();
+    await settled();
+    expect(log).toEqual([1, 'blur', 0]);
+    expect(document.activeElement).toBe(root);
+  });
+
+  test('a page that is turned back to on `blur` is never `inert`', async () => {
+    const { mount, book, log } = await bookWith((own, events) => (
+      <input
+        onBlur={() => {
+          events.push('blur');
+          own().turnToPage(0);
+        }}
+      />
+    ));
+    const input = mount.querySelector('input')!;
+    const page = input.closest('.stf__item')!;
+    const made = vi.spyOn(page, 'setAttribute');
+    input.focus();
+    jump(book());
+    await settled();
+    expect(log).toEqual([1, 'blur', 0]);
+    expect(made.mock.calls.filter(([attribute]) => attribute === 'inert')).toEqual([]);
+  });
+
+  test('a shadow host keeps the focus where nobody hears of it', async () => {
+    const outer = document.body.appendChild(document.createElement('div'));
+    outer.tabIndex = -1;
+    const deaf = (event: globalThis.Event) => event.stopImmediatePropagation();
+    const { mount, book, root } = await bookWith(
+      () => <p />,
+      () => {
+        mount.querySelector('input')!.remove();
+        outer.focus();
+      },
+      { host: outer.attachShadow({ mode: 'closed' }) },
+    );
+    const input = mount.querySelector('p')!.appendChild(document.createElement('input'));
+    const taken = vi.spyOn(root, 'focus');
+    input.focus();
+    window.addEventListener('focusin', deaf, true);
+    jump(book());
+    await settled();
+    window.removeEventListener('focusin', deaf, true);
+    expect(taken).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(outer);
+  });
+
+  test('a focus that has been elsewhere, and is on nothing, stays there', async () => {
+    const outside = button();
+    const { mount, book } = await bookWith(
+      () => (
+        <>
+          <input />
+          <button />
+        </>
+      ),
+      () => {
+        outside.focus();
+        mount.querySelector('button')!.focus();
+        mount.querySelector('button')!.blur();
+      },
+    );
+    mount.querySelector('input')!.focus();
+    jump(book());
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test('a focus that has been on the shadow host, and is on nothing, stays there', async () => {
+    const outer = document.body.appendChild(document.createElement('div'));
+    outer.tabIndex = -1;
+    const { mount, book } = await bookWith(
+      () => <input />,
+      () => {
+        outer.focus();
+        outer.blur();
+      },
+      { host: outer.attachShadow({ mode: 'closed' }) },
+    );
+    mount.querySelector('input')!.focus();
+    jump(book());
+    await settled();
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  test.each(['null', 'an error'])(
+    'a frame that gets %s for the element it is in leaves the focus around it',
+    async (answer) => {
+      const outside = button();
+      const frame = document.body.appendChild(document.createElement('iframe'));
+      const { mount, book, root } = await bookWith(
+        () => <input />,
+        () => outside.focus(),
+        { host: frame.contentDocument!.body },
+      );
+      Object.defineProperty(frame.contentWindow!, 'frameElement', {
+        configurable: true,
+        get: () => {
+          if (answer === 'null') return null;
+          throw new DOMException('cross-origin', 'SecurityError');
+        },
+      });
+      const taken = vi.spyOn(root, 'focus');
+      mount.querySelector('input')!.focus();
+      jump(book());
+      await settled();
+      expect(document.activeElement).toBe(outside);
+      expect(taken).not.toHaveBeenCalled();
+    },
+  );
+});
+
+/** What is rendered for a turn is there before the focus moves, as ever. */
+describe.each([
+  { controlled: false, strict: false },
+  { controlled: false, strict: true },
+  { controlled: true, strict: false },
+  { controlled: true, strict: true },
+])('controlled: $controlled, StrictMode: $strict', ({ controlled, strict }) => {
+  test.each(
+    (Object.keys(turns) as Array<keyof typeof turns>).flatMap((turn) => [
+      { turn, what: 'a blur handler is the one of the new page', removes: false, blurs: [1] },
+      { turn, what: 'an input that goes with the turn is not blurred', removes: true, blurs: [] },
+    ]),
+  )('after $turn, $what', async ({ turn, removes, blurs }) => {
+    const mount = document.body.appendChild(document.createElement('div'));
+    const root = createRoot(mount);
+    roots.push(root);
+    const ref = createRef<FlipBookHandle>();
+    const events: number[] = [];
+    const blurred: number[] = [];
+    const App = () => {
+      const [page, setPage] = useState(0);
+      const onBlur = () => {
+        blurred.push(page);
+        if (page === 0) ref.current!.turnToPage(0);
+      };
+      return (
+        <HTMLFlipBook
+          width={300}
+          height={300}
+          flippingTime={turns[turn].flippingTime}
+          ref={ref}
+          {...(controlled ? { page } : {})}
+          onPageChange={(now) => {
+            events.push(now.page);
+            setPage(now.page);
+          }}
+        >
+          <div>{removes && page !== 0 ? null : <input onBlur={onBlur} />}</div>
+          <div>1</div>
+          <div>2</div>
+        </HTMLFlipBook>
+      );
+    };
+    root.render(
+      strict ? (
+        <StrictMode>
+          <App />
+        </StrictMode>
+      ) : (
+        <App />
+      ),
+    );
+    await settled();
+    mount.querySelector('input')!.focus();
+    turns[turn].turn(ref.current!);
+    await settled();
+    expect({ events, blurred }).toEqual({ events: [1], blurred: blurs });
+    expect(ref.current!.pageFlip()!.getCurrentPageIndex()).toBe(1);
+    expect(document.activeElement).toBe(mount.firstElementChild);
+  });
+});
+
+describe('through two trees', () => {
+  const trees = ['document', 'shadow root', 'iframe'] as const;
+  const within = (tree: (typeof trees)[number], parent: ParentNode): ParentNode => {
+    if (tree === 'document') return parent;
+    if (tree === 'shadow root') return shadowIn(parent);
+    const frame = parent.appendChild((parent.ownerDocument ?? document).createElement('iframe'));
+    return frame.contentDocument!.body;
+  };
+  const hostOf = (inside: ParentNode): HTMLElement | null =>
+    inside.nodeType === 11 ? ((inside as ShadowRoot).host as HTMLElement) : null;
+
+  describe.each(trees.flatMap((outer) => trees.map((inner) => ({ outer, inner }))))(
+    'a(n) $inner in a(n) $outer',
+    ({ outer, inner }) => {
+      const open = async (act: (input: HTMLInputElement) => void) => {
+        const outside = button();
+        const around = within(outer, document.body);
+        const inside = within(inner, around);
+        const hosts = [hostOf(around), hostOf(inside)].filter((host) => host !== null);
+        for (const host of hosts) host.tabIndex = -1;
+        const { mount, book, root } = await bookWith(
+          () => <p />,
+          () => act(input),
+          { host: inside },
+        );
+        const input = mount
+          .querySelector('p')!
+          .appendChild(mount.ownerDocument.createElement('input'));
+        const taken = vi.spyOn(root, 'focus');
+        return {
+          outside,
+          hosts,
+          turn: async () => {
+            input.focus();
+            book().flipNext();
+            await settled();
+            return { taken: taken.mock.calls.length, focused: focusedInAll(treesTo(root)) };
+          },
+          root,
+        };
+      };
+
+      test.each([
+        ['removed', (input: HTMLInputElement) => input.remove()],
+        ['blurred', (input: HTMLInputElement) => input.blur()],
+        ['left', () => {}],
+      ] as const)('an input that is %s gives the focus to the book', async (_what, act) => {
+        const { turn, root } = await open(act);
+        expect(await turn()).toEqual({ taken: 1, focused: root });
+      });
+
+      test.each([false, true])('an element outside keeps it (removed: %s)', async (removes) => {
+        const { turn, outside } = await open((input) => {
+          if (removes) input.remove();
+          outside.focus();
+        });
+        expect(await turn()).toEqual({ taken: 0, focused: outside });
+      });
+
+      test.each([false, true])('each shadow host keeps it (removed: %s)', async (removes) => {
+        for (const which of [0, 1]) {
+          const { turn, hosts } = await open((input) => {
+            if (removes) input.remove();
+            hosts[which]?.focus();
+          });
+          const host = hosts[which];
+          if (host === undefined) continue;
+          expect(await turn()).toEqual({ taken: 0, focused: host });
+        }
+      });
+    },
+  );
 });

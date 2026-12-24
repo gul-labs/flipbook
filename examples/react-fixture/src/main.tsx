@@ -51,6 +51,8 @@ export interface Lab {
   /** One entry per engine page: its number, or `-` while it is a placeholder. */
   held: () => string;
   changes: number[];
+  /** Each `blur` of a button: the `page` it was rendered for, and what for. */
+  blurs: Array<{ at: number | undefined; toBook: boolean }>;
   rejected: TurnRejected[];
   /** What `turnOnOpening` got back. */
   openingTurn: boolean | null;
@@ -67,20 +69,26 @@ function burn(ms: number): void {
 
 const setters = new Map<number, (own: HTMLAttributes<HTMLDivElement>) => void>();
 
-const LabPage = forwardRef<HTMLDivElement, { n: number; cost: number }>(function LabPage(
-  { n, cost },
-  ref,
-) {
-  const [own, setOwn] = useState<HTMLAttributes<HTMLDivElement>>({});
-  setters.set(n, setOwn);
-  if (cost > 0) burn(cost);
-  return (
-    <div {...own} ref={ref} data-n={n}>
-      <h1>page {n}</h1>
-      <button type="button">go {n}</button>
-    </div>
-  );
-});
+const LabPage = forwardRef<HTMLDivElement, { n: number; cost: number; at?: number }>(
+  function LabPage({ n, cost, at }, ref) {
+    const [own, setOwn] = useState<HTMLAttributes<HTMLDivElement>>({});
+    setters.set(n, setOwn);
+    if (cost > 0) burn(cost);
+    return (
+      <div {...own} ref={ref} data-n={n}>
+        <h1>page {n}</h1>
+        <button
+          type="button"
+          onBlur={(e) => {
+            lab.blurs.push({ at, toBook: e.relatedTarget === container.firstElementChild });
+          }}
+        >
+          go {n}
+        </button>
+      </div>
+    );
+  },
+);
 
 let root: Root | null = null;
 let config: BookConfig = { count: 0 };
@@ -117,7 +125,7 @@ function book(page?: number): ReactElement {
       onTurnRejected={(info) => lab.rejected.push(info)}
     >
       {Array.from({ length: count }, (_, n) => (
-        <LabPage key={keys?.[n] ?? n} n={n} cost={cost} />
+        <LabPage key={keys?.[n] ?? n} n={n} cost={cost} {...(page !== undefined && { at: page })} />
       ))}
     </HTMLFlipBook>
   );
@@ -177,6 +185,7 @@ const lab: Lab = {
     ).join('');
   },
   changes: [],
+  blurs: [],
   rejected: [],
   openingTurn: null,
   onTurn: null,

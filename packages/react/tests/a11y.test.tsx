@@ -205,9 +205,9 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
   test.each([
     { from: 'a', name: 'moves off the page that leaves', stays: false },
     { from: 'b', name: 'stays on the page that arrives', stays: true },
-  ])('in the task of the turn itself, focus $name', async ({ from, stays }) => {
-    // A browser blurs a hidden page at the end of the frame that hides it, so a
-    // rescue in the effect React runs afterwards finds nothing left to rescue.
+  ])('when the browser was first to take it, focus $name', async ({ from, stays }) => {
+    // A browser blurs a hidden page at the end of the frame that hides it, and
+    // the effect React runs afterwards finds the focus on nothing.
     blockSize = PORTRAIT_BLOCK;
     const ref = createRef<FlipBookHandle>();
     const { container, getByTestId } = render(
@@ -222,14 +222,14 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
       </HTMLFlipBook>,
     );
     getByTestId(from).focus();
-    let seen: Element | null = null;
     await act(async () => {
       ref.current!.flipNext();
       await Promise.resolve();
       // `act` holds React back until this returns.
-      seen = document.activeElement;
+      expect(document.activeElement).toBe(getByTestId(from));
+      if (!stays) getByTestId(from).blur();
     });
-    expect(seen).toBe(stays ? getByTestId(from) : bookRoot(container));
+    expect(document.activeElement).toBe(stays ? getByTestId(from) : bookRoot(container));
   });
 
   describe('a turn that is not the last word', () => {
@@ -302,17 +302,14 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
       expect(seen).toEqual([1]);
     });
 
-    test('a control unmounted as it is reported does not take the focus along', () => {
+    test('a control unmounted as it is reported does not take the focus along', async () => {
       const { book, root, input } = open(
         () => flushSync(dropFirst),
         () => {},
       );
-      // Outside `act`, which would hold the render back.
-      book.flipNext();
-      return Promise.resolve().then(() => {
-        expect(input.isConnected).toBe(false);
-        expect(document.activeElement).toBe(root);
-      });
+      await inOneTask(() => book.flipNext());
+      expect(input.isConnected).toBe(false);
+      expect(document.activeElement).toBe(root);
     });
   });
 

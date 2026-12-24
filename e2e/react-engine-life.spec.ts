@@ -258,3 +258,29 @@ test('a control that turns the book as it gets the focus and as it loses it', as
   expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1, 0]);
   await expect(lab.page.locator('#root > *')).toBeFocused();
 });
+
+for (const turn of ['turnToPage', 'flipNext'] as const) {
+  for (const flippingTime of [0, 200]) {
+    test(`the focus moves with the render that follows ${turn}() (${String(flippingTime)} ms)`, async ({
+      lab,
+    }) => {
+      await lab.open({ count: 6, controlledFrom: 0, props: { flippingTime } }, 'real');
+      await lab.page.getByRole('button', { name: 'go 0' }).focus();
+      await lab.page.evaluate((name) => {
+        const book = window.lab.book();
+        if (name === 'flipNext') book.flipNext();
+        else book.turnToPage(1);
+      }, turn);
+      await expect.poll(() => lab.at()).toBe(1);
+      await expect(lab.page.locator('#root > *')).toBeFocused();
+      await lab.page.waitForTimeout(100);
+      await expect(lab.page.locator('#root > *')).toBeFocused();
+      expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1]);
+      // The browser may be first, for no reason of ours. The book is not early.
+      const early = await lab.page.evaluate(() =>
+        window.lab.blurs.filter(({ at, toBook }) => toBook && at !== 1),
+      );
+      expect(early).toEqual([]);
+    });
+  }
+}

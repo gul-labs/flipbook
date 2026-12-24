@@ -1,4 +1,4 @@
-import { parentOf } from './pageNode';
+import { holds, parentOf } from './pageNode';
 
 /**
  * Page elements that are in the engine's block without being the engine's: the
@@ -10,6 +10,8 @@ export interface WaitingPages {
   hide: (pages: Iterable<HTMLElement>) => void;
   /** Hand them back as their owner has them now; without an argument, all. */
   release: (pages?: Iterable<HTMLElement>) => void;
+  /** Whether `node` is on one of them. */
+  hides: (node: Node) => boolean;
   /** Release those that React has taken out: they are only their owner's now. */
   forgetDetached: () => void;
 }
@@ -85,7 +87,7 @@ export function waitingPages(): WaitingPages {
       state.outOfSight = { visibility: read(page, 'visibility'), position: read(page, 'position') };
       page.style.setProperty('visibility', 'hidden', 'important');
       page.style.setProperty('position', 'absolute', 'important');
-      return false;
+      return true;
     }
     if (shown) page.style.setProperty('display', 'none', 'important');
     if (reachable) page.setAttribute('inert', '');
@@ -164,6 +166,7 @@ export function waitingPages(): WaitingPages {
     release: (pages = [...hidden.keys()]) => {
       release(pages);
     },
+    hides: (node) => [...hidden.keys()].some((page) => holds(page, node)),
     forgetDetached,
   };
 }

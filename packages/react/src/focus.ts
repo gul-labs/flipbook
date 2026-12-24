@@ -41,16 +41,27 @@ const activeIn = (tree: Tree): Element | null => {
  */
 export function focusIn(trees: Trees): Element | null | undefined {
   let own: Element | null | undefined;
-  let inner: (typeof trees)[number] | undefined;
+  let inner: { tree: Tree; host: Element | null; active: Element | null } | undefined;
   for (const next of trees) {
     const active = activeIn(next.tree);
     if (inner === undefined) own = active;
-    // An iframe goes on naming what it had when the focus has left it.
-    else if (own !== null && active !== inner.host) return undefined;
-    // A shadow host can have the focus itself, and coming from inside no event tells.
-    else if (own === null && active !== null && !(active === inner.host && isDocument(inner.tree)))
+    else if (active === inner.host) {
+      // The way in to the book, unless a shadow host has the focus itself. An
+      // iframe is named also when nothing in its document has it.
+      if (inner.active === null && !isDocument(inner.tree)) return undefined;
+    } else if (active !== null || inner.active !== null) {
+      // Something else; or an iframe goes on naming what it had.
       return undefined;
-    inner = next;
+    }
+    inner = { ...next, active };
+  }
+  // A frame that may not see the page around it can still tell that it has lost
+  // the focus. The topmost document says so too when its window is not in use.
+  const outermost = inner?.tree;
+  if (outermost !== undefined && isDocument(outermost)) {
+    const view = get<Window | null>(Document.prototype, 'defaultView', outermost);
+    const isFrame = view !== null && view.parent !== view;
+    if (isFrame && !Document.prototype.hasFocus.call(outermost)) return undefined;
   }
   return own;
 }

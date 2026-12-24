@@ -74,9 +74,6 @@ function frames(ticks = 200): void {
   }
 }
 
-/** The book moves the focus then, before a browser paints, and not earlier. */
-const endOfTask = () => act(async () => Promise.resolve());
-
 /** The pages whose content is mounted now, and those that ever were. */
 const live = new Set<number>();
 const everLive = new Set<number>();
@@ -861,12 +858,11 @@ describe.each(['iframe', 'shadow root'])('a book in an %s', (where) => {
     }
   });
 
-  test('keeps the focus in the book when its page turns away', async () => {
+  test('keeps the focus in the book when its page turns away', () => {
     const ref = mount();
     act(() => container.querySelector('button')!.focus());
     act(() => void ref.current!.flipNext());
     frames();
-    await endOfTask();
     expect(tree.activeElement).toBe(container.firstElementChild);
   });
 
@@ -1096,7 +1092,7 @@ describe.each([{ strict: false }, { strict: true }])(
   },
 );
 
-test('a page that takes the focus as it is mounted gives it to the book, not to nobody', async () => {
+test('a page that takes the focus as it is mounted gives it to the book, not to nobody', () => {
   const ref = newRef();
   const Focusing = forwardRef<HTMLDivElement, { n: number }>(function Focusing({ n }, hostRef) {
     return (
@@ -1117,9 +1113,7 @@ test('a page that takes the focus as it is mounted gives it to the book, not to 
   frames(5);
   act(() => void ref.current!.flipNext());
   const page = view.container.querySelectorAll('input')[2]!.parentElement!;
-  expect(document.activeElement).toBe(page.firstElementChild);
   expect(page.classList.contains('stf__item')).toBe(false);
-  await endOfTask();
   expect(document.activeElement).toBe(view.container.firstElementChild);
   expect(page.style.display).toBe('none');
   expect(page.hasAttribute('inert')).toBe(true);
@@ -1642,10 +1636,57 @@ describe('a waiting page that writes its own attributes', () => {
     await timers();
     await rewrite(1);
     expectHidden();
-    expect(page.style.visibility).toBe('');
-    expect(page.style.position).toBe('');
     frames();
     expect(page.getAttribute('style')).not.toMatch(/hidden|absolute.*important/);
+  });
+
+  test('past the limit gets its own visibility and position back with its next write', async () => {
+    const page = document.body.appendChild(document.createElement('div'));
+    page.style.cssText = 'visibility: visible; position: sticky';
+    const waiting = waitingPages();
+    waiting.hide([page]);
+    for (let i = 0; i < 1001; i += 1) {
+      page.style.display = 'flex';
+      await Promise.resolve();
+    }
+    expect(page.style.visibility).toBe('hidden');
+    await timers();
+    // Only this: an owner that replaces its whole style takes ours off by that.
+    page.style.display = 'grid';
+    await Promise.resolve();
+    expect(page.style.display).toBe('none');
+    expect(page.style.visibility).toBe('visible');
+    expect(page.style.position).toBe('sticky');
+    expect(page.style.getPropertyPriority('position')).toBe('');
+    waiting.release();
+    page.remove();
+  });
+
+  test('past the limit, and exposes another by that, leaves the other hidden', async () => {
+    const other = document.body.appendChild(document.createElement('div'));
+    class ExposesLate extends HTMLElement {
+      static observedAttributes = ['style'];
+      attributeChangedCallback(): void {
+        if (this.style.visibility !== 'hidden') return;
+        other.style.display = 'flex';
+        other.removeAttribute('inert');
+      }
+    }
+    customElements.define('exposes-late', ExposesLate);
+    const page = document.body.appendChild(document.createElement('exposes-late'));
+    const waiting = waitingPages();
+    waiting.hide([other]);
+    waiting.hide([page]);
+    for (let i = 0; i < 1001; i += 1) {
+      page.style.display = 'flex';
+      await Promise.resolve();
+    }
+    expect(page.style.visibility).toBe('hidden');
+    expect(other.style.display).toBe('none');
+    expect(other.hasAttribute('inert')).toBe(true);
+    waiting.release();
+    page.remove();
+    other.remove();
   });
 
   test('as it is hidden, and again after a timer, stays hidden', async () => {
@@ -1832,7 +1873,7 @@ describe('a page with members of its own', () => {
 
   test.each([{ strict: false }, { strict: true }])(
     'survives a reload, turns and unmounting (StrictMode: $strict)',
-    async ({ strict }) => {
+    ({ strict }) => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
       const ref = newRef();
       const view = render(
@@ -1856,7 +1897,6 @@ describe('a page with members of its own', () => {
       act(() => view.getByText('0').focus());
       act(() => void ref.current!.flipNext());
       frames();
-      await endOfTask();
       expect(document.activeElement).toBe(view.container.firstElementChild);
       act(() => void ref.current!.flipNext());
       frames();
