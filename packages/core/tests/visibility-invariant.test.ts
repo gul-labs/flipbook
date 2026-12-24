@@ -58,6 +58,11 @@ const widths = new WeakMap<Element, number>();
 const did = new Map<string, number>();
 const tally = (what: string): void => void did.set(what, (did.get(what) ?? 0) + 1);
 
+const expectAtLeast = (least: Record<string, number>): void => {
+  const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
+  expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
+};
+
 beforeAll(() => {
   customElements.define(
     'wild-page',
@@ -153,37 +158,63 @@ function wrongWith(seed: number, listens = false): string | null {
       return page;
     });
   const hosts: HTMLElement[] = [];
+  /** Whether a book was asked to go elsewhere, or for other pages, since the last step. */
+  const touched = [false, false];
   // Of its own, so that a seed without listeners is not another one for having them.
   const listening = randomFrom(~seed);
   /** A host that lays the book out by the page it is on, whenever it hears something. */
-  const listen = (book: PageFlip, host: HTMLElement, name: string): void => {
+  const listen = (book: PageFlip, host: HTMLElement, which: number): void => {
     const wide = Array.from({ length: 64 }, () => listening() < 0.5);
     const lay = Math.floor(listening() * 3);
+    // A few times only: each turn puts it on another page, with another answer.
+    let turnsLeft = listening() < 0.5 ? 2 : 0;
     let nested = 0;
-    const react = (): void => {
-      if (book.isDestroyed()) return;
-      // Its answer for a page is always the same, so it has nothing to go on about.
-      if (nested > 20) {
-        if (wrong.length === 0) wrong.push(`${name} goes back and forth`);
-        return;
-      }
-      nested++;
+    const answer = (event: string): void => {
       const yes = wide[book.getCurrentPageIndex()] === true;
       const before = book.getOrientation();
+      const { width, readingDirection } = book.getSettings();
+      const room = widths.get(host);
       if (lay === 0) book.updateSettings({ width: yes ? 260 : 200 });
       else if (lay === 1) book.updateSettings({ readingDirection: yes ? 'rtl' : 'ltr' });
       else {
         widths.set(host, yes ? 500 : 390);
         book.update();
       }
-      tally('answer of a listener');
-      if (!book.isDestroyed() && book.getOrientation() !== before) {
-        tally('orientation changed by a listener');
+      tally(`answer to ${event}`);
+      const now = book.getSettings();
+      if (now.width !== width) tally('width by a listener');
+      if (now.readingDirection !== readingDirection) tally('direction by a listener');
+      if (widths.get(host) !== room) tally('room by a listener');
+      if (book.isDestroyed()) return;
+      if (book.getOrientation() !== before) {
+        touched[which] = true;
+        tally('orientation by a listener');
       }
-      nested--;
+      // As one that goes back to where the reader was.
+      if (turnsLeft > 0 && event === 'changeOrientation') {
+        turnsLeft--;
+        const turned = book.flipNext();
+        if (turned) touched[which] = true;
+        tally(`turn by a listener ${turned ? 'accepted' : 'refused'}`);
+      }
     };
     for (const event of ['flip', 'changeState', 'changeOrientation', 'pagesChanged'] as const) {
-      if (listening() < 0.5) book.on(event, react);
+      const hears = listening() < 0.5;
+      if (!hears) continue;
+      book.on(event, () => {
+        if (book.isDestroyed()) return;
+        // Its answer for a page is always the same, so it has nothing to go on about.
+        if (nested > 20) {
+          if (wrong.length === 0) wrong.push(`book ${which} goes back and forth`);
+          return;
+        }
+        nested++;
+        try {
+          answer(event);
+        } finally {
+          nested--;
+        }
+      });
     }
   };
   const books = [0, 1].map((which) => {
@@ -203,7 +234,7 @@ function wrongWith(seed: number, listens = false): string | null {
       readingDirection: chance(0.3) ? 'rtl' : 'ltr',
     });
     book.loadFromHTML(fresh(2 + below(7)));
-    if (listens) listen(book, host, `book ${which}`);
+    if (listens) listen(book, host, which);
     return book;
   }) as [PageFlip, PageFlip];
 
@@ -237,6 +268,16 @@ function wrongWith(seed: number, listens = false): string | null {
   const without = (pages: HTMLElement[], theirs: HTMLElement[] = []): HTMLElement[] =>
     pages.filter((page) => !theirs.includes(page));
 
+  /** An update, just now, of a book that nothing else moved. */
+  const landed = (which: number, page: number): void => {
+    const book = books[which] as PageFlip;
+    tally('landing of an update');
+    if (book.isAnimating()) wrong.push(`book ${which} turns after an update`);
+    if (!book.getVisiblePages().includes(page)) {
+      wrong.push(`book ${which} is on ${book.getVisiblePages().join()}, not ${page}`);
+    }
+  };
+
   const operate = (name = pick(weights), from = 'step'): void => {
     const which = below(2);
     const book = books[which] as PageFlip;
@@ -256,11 +297,17 @@ function wrongWith(seed: number, listens = false): string | null {
         page.parentElement === other.getBlockElement();
       const before = inOther();
       const live = !book.isDestroyed() && book.getBlockElement().contains(page);
+      touched[1 - which] = true;
       other.updateFromHtml(pages);
       if (before || !inOther()) return;
       tally(`page taken by ${name}`);
       tally(live ? 'page taken out of a live book' : 'page taken from elsewhere');
     };
+    // What only lays the book out leaves it on its page. Twice may not: portrait has
+    // no way back to the second page of a spread.
+    if (depth > 0) {
+      if (!['redraw', 'reading', 'cancel'].includes(name)) touched[which] = true;
+    }
     const begun = (turn: boolean): void => {
       if (turn) tally(`turn begun from a ${from}`);
     };
@@ -269,7 +316,12 @@ function wrongWith(seed: number, listens = false): string | null {
         const pages = without(choose(book), wants[1 - which]);
         say(`update(${pages.map((page) => page.id).join()})`);
         wants[which] = pages;
+        const page = count === 0 ? 0 : book.getCurrentPageIndex();
+        if (depth === 0) touched[which] = false;
         book.updateFromHtml(pages);
+        if (depth === 0 && !gone && pages.length > 0 && !touched[which]) {
+          landed(which, Math.min(page, pages.length - 1));
+        }
       },
       load: () => {
         const pages = without(choose(book), wants[1 - which]);
@@ -420,6 +472,13 @@ function wrongWith(seed: number, listens = false): string | null {
       if (has.join() !== asked.join()) {
         wrong.push(`book ${books.indexOf(book)} has ${has.join()}, asked for ${asked.join()}`);
       }
+      const cover = book.getPageElement(0);
+      if (book.getSettings().hardCovers && cover) {
+        tally('hard cover');
+        if (!cover.classList.contains('--hard') || cover.classList.contains('--soft')) {
+          wrong.push(`${cover.id}, a cover, has ${cover.className}`);
+        }
+      }
       // Which side of the spine each is on.
       const { readingDirection } = book.getSettings();
       const sides = says.map((page) => (page.className.match(/--(left|right)/g) ?? []).join());
@@ -490,12 +549,13 @@ test('a book at rest shows the pages it says, whatever its pages do', () => {
     'resize to the other orientation': 560,
     'reading direction changed': 600,
     'turn of a copy': 290,
+    'landing of an update': 590,
+    'hard cover': 2300,
   };
   for (const [name, weight] of Object.entries(weights)) {
     for (const depth of [0, 1, 2]) least[`${name} at depth ${depth}`] = 200 * weight;
   }
-  const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
-  expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
+  expectAtLeast(least);
 }, 60_000);
 
 test('and whatever its host does when it hears of it', () => {
@@ -507,6 +567,18 @@ test('and whatever its host does when it hears of it', () => {
   }
   expect(`${failed.length}\n${failed.slice(0, 5).join('\n')}`).toBe('0\n');
   if (SEEDS < 2000) return;
-  expect(did.get('answer of a listener')).toBeGreaterThan(3300);
-  expect(did.get('orientation changed by a listener')).toBeGreaterThan(230);
+  expectAtLeast({
+    'answer to flip': 570,
+    'answer to changeState': 1100,
+    'answer to changeOrientation': 515,
+    'answer to pagesChanged': 1500,
+    'width by a listener': 230,
+    'direction by a listener': 270,
+    'room by a listener': 335,
+    'orientation by a listener': 245,
+    'turn by a listener accepted': 120,
+    'turn by a listener refused': 85,
+    'landing of an update': 290,
+    'hard cover': 1100,
+  });
 }, 60_000);

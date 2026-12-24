@@ -119,8 +119,8 @@ Each was reproduced with an executed probe. The open ones need a design decision
       (2026-12-24)
 - [ ] **FB-D17 An `updateFromHtml` that throws after dropping pages leaves the
       book without them.** `UI.updateItems` takes the dropped pages out of the DOM
-      (`packages/core/src/UI/UI.ts:684`) before the new ones go in and are built
-      (`packages/core/src/PageFlip.ts:926`). If either throws, for instance on an
+      (`packages/core/src/UI/UI.ts:693`) before the new ones go in and are built
+      (`packages/core/src/PageFlip.ts:935`). If either throws, for instance on an
       item that is not an element, the engine keeps the old collection: a book of
       six still counts six with one in the block, `turnToPage(3)` lands on a page
       that is not in the document, and `flipNext()` returns `false`. An error of
@@ -134,25 +134,28 @@ Each was reproduced with an executed probe. The open ones need a design decision
       pages, and gave them back first, put them after the rest. See
       [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#two-copies-of-the-engine-on-one-page).
       (2026-12-24)
-- [ ] **FB-D19 Pages out of order after a `clear()`, within one copy.** As a book is
-      cleared (not destroyed), its page 0 loses its class before any page is put
-      back. If the page's code then gives pages, page 0 among them or not, to
-      another book, and that one hands them back at once, they come after the pages
-      and any other markup that followed them: neither the recorded sibling nor the
-      page restored before is in place yet (`packages/core/src/UI/UI.ts:495`,
-      `restorePosition`). The same in 3.2.3. Pages given away and handed back later
-      than that, while the first book is putting its own back, go to their places, as
-      in 3.2.3. (2026-12-24)
+- [ ] **FB-D19 Pages out of order after a `clear()`, within one copy.** `clear()`
+      first takes the engine's classes off the pages, and only then puts them back,
+      last to first. If a page's code, as it loses its class in that first part,
+      gives some of the pages to another book, and that one hands them back at once,
+      what they go in front of is still in the first book: they come after the other
+      pages and any markup that followed them. The recorded sibling is the anchor, or
+      else the page restored just before (`packages/core/src/UI/UI.ts:500`,
+      `restorePosition`). All the pages together keep their order. The same in 3.2.3.
+      Pages handed back later, while the first book is putting its own back, do go to
+      their places, as in 3.2.3, and a field with the focus in a page that has to be
+      moved for that loses it, also as in 3.2.3. One that the host has put into
+      another element meanwhile stays there. (2026-12-24)
 - [ ] **FB-D20 `flipToPage` does not keep the page asked for through a change of
       orientation.** In landscape `flipToPage(3)` turns to the spread of 2 and 3, and
-      the commit only knows that spread (`packages/core/src/Flip/Flip.ts:741` and
-      `:1042`; `packages/core/src/Collection/PageCollection.ts:465`). If a page's
+      the commit only knows that spread (`packages/core/src/Flip/Flip.ts:744` and
+      `:1045`; `packages/core/src/Collection/PageCollection.ts:465`). If a page's
       callback makes the book portrait during that commit, it settles on 2;
       `turnToPage(3)` settles on 3. (2026-12-24)
 - [ ] **FB-D21 `--left` or `--right` left on a page that an update dropped.** When a
       dropped page's `disconnectedCallback` resizes the book, the outgoing pages are
       still the book's, so they are laid out once more, those already handed back
-      included (`packages/core/src/PageFlip.ts:901`, `updateItems`, before
+      included (`packages/core/src/PageFlip.ts:910`, `updateItems`, before
       `previous.destroy()`). The same in 3.2.3, on one page instead of two.
       (2026-12-24)
 

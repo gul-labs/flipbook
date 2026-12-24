@@ -547,15 +547,18 @@ export class PageCollection {
    * Run the consumer's listeners. The book reports the page it is on by then, and what
    * they change is about that one: with the target still there, a listener that sizes
    * the book by its page would go back and forth between the two for ever. Afterwards
-   * the target is back, unless they had something else shown.
+   * the target is back, unless they had another spread shown. The same one drawn
+   * again is still on the way to the target.
    */
   public [WITHOUT_TARGET](listeners: () => void): void {
-    const { arriving, shows } = this;
+    const { arriving } = this;
+    const shown = this.getSpread()[this.currentSpreadIndex];
     this.arriving = null;
     try {
       listeners();
     } finally {
-      if (this.shows === shows) this.arriving = arriving;
+      // Each orientation has spreads of its own.
+      if (this.getSpread()[this.currentSpreadIndex] === shown) this.arriving = arriving;
     }
   }
 

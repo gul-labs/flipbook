@@ -669,6 +669,7 @@ export class Flip {
    */
   public flipToPage(page: number, corner: FlipCorner): boolean {
     const load = this.app[LOAD_GENERATION];
+    const exists = this.app[GET_COLLECTION]().getSpreadIndexByPage(page) !== null;
 
     // Finish any turn already in flight *before* reading the index. Policy:
     // finish-then-restart. A second `flipToPage` used to read the phantom index
@@ -689,14 +690,16 @@ export class Flip {
     // already left, `runFlip` refuses, and the caller gets a spurious
     // `FLIP_SETUP` throw for a book that is working correctly.
     //
-    // The same if it let other pages be loaded: `page` was one of the old ones.
-    if (!this.finishOutgoingTurn() || this.app[LOAD_GENERATION] !== load) return false;
+    // The same if it let other pages be loaded: `page` was one of the old ones. If it
+    // was not even that, no turn overtook it: it is an error, whatever happened.
+    const overtaken = !this.finishOutgoingTurn() || this.app[LOAD_GENERATION] !== load;
+    if (exists && overtaken) return false;
 
     const collection = this.app[GET_COLLECTION]();
     const current = collection.getCurrentSpreadIndex();
     const next = collection.getSpreadIndexByPage(page);
 
-    if (next == null) {
+    if (!exists || next == null) {
       throw new PageFlipError(
         `Cannot flip to page ${page}: page is not in any spread`,
         'PAGE_NOT_IN_SPREAD',

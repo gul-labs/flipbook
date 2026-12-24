@@ -463,18 +463,23 @@ export class UI {
     for (const [item, original] of Array.from(this.adopted).sort(
       ([, a], [, b]) => b.order - a.order,
     )) {
-      // Not one that a page's own code has given to a book, or dropped, meanwhile. But
-      // one that such a book has handed back already is put in its place again: what
-      // it goes in front of was not there yet.
+      // Not one that a page's own code has given to a book, dropped, or put somewhere
+      // else meanwhile. But one that such a book has handed back already is put in its
+      // place again: what it goes in front of was not there yet.
       if (
         !this.undress(item, original) &&
-        (leafOwner.has(item) || nodeOf(item, 'parentNode') === null)
+        (leafOwner.has(item) || nodeOf(item, 'parentNode') !== this.homeOf(original))
       ) {
         continue;
       }
       this.restorePosition(item, original, following);
       following = item;
     }
+  }
+
+  /** What a leaf is handed back into: the host, if it was in nothing when adopted. */
+  private homeOf(original: AdoptedLeaf): Node {
+    return original.parent ?? this.parentElement;
   }
 
   /**
@@ -497,12 +502,16 @@ export class UI {
     original: AdoptedLeaf,
     following: HTMLElement | null,
   ): void {
-    const parent = original.parent ?? this.parentElement;
+    const parent = this.homeOf(original);
     // No sibling after it in a real parent: it was the last child, and is again.
     const next = original.parent && !original.nextSibling ? null : following;
     const anchor = [original.nextSibling, next].find(
       (node) => !!node && nodeOf(node, 'parentNode') === parent,
     );
+    // Moving it would take the focus from a field in it.
+    if (nodeOf(item, 'parentNode') === parent && nodeOf(item, 'nextSibling') === (anchor ?? null)) {
+      return;
+    }
 
     Node.prototype.insertBefore.call(parent, item, anchor ?? null);
   }

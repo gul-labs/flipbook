@@ -603,10 +603,12 @@ export class Page {
    */
   public setDrawingDensity(density: PageDensity): void {
     this.nowDrawingDensity = density;
+    // As in `setOrientation`: a turn that ends late is not to soften another's cover.
+    if (this.render.hasLost(this)) return;
     this.element.classList.remove('--soft', '--hard');
     // That can run the page's own code. If it ended the turn this is for, the
     // density is back to what it was and has to stay so.
-    if (this.nowDrawingDensity !== density) return;
+    if (this.nowDrawingDensity !== density || this.render.hasLost(this)) return;
     this.element.classList.add(`--${density}`);
     this.invalidateDrawCache();
   }

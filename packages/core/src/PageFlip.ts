@@ -798,7 +798,9 @@ export class PageFlip extends EventObject {
     this.behindBarrier(
       () => this.abandonInFlightTurn(),
       () => {
-        if (!this.superseded(generation)) swap(generation);
+        if (this.superseded(generation)) return;
+        this.outgoing = this.pages;
+        swap(generation);
       },
     );
   }
@@ -819,10 +821,17 @@ export class PageFlip extends EventObject {
     }
   }
 
-  /** An event of a load that is still putting its pages on screen: a listener may turn the book. */
+  /** The pages that a swap is about to replace, or has replaced. */
+  private outgoing: PageCollection | null = null;
+
+  /**
+   * An event of a load that is still putting its pages on screen: a listener may turn
+   * the book. Not before they are in, though. If a page lays the book out as it is
+   * moved, that is still the old book, and its listeners could only turn that one.
+   */
   private withTurnsAllowed(announce: () => void): void {
     const { movingPages } = this;
-    this.movingPages = false;
+    if (this.pages !== this.outgoing) this.movingPages = false;
     announce();
     this.movingPages = movingPages;
   }
@@ -924,10 +933,6 @@ export class PageFlip extends EventObject {
         // exists either way.
         this.loadingPages = pages;
         pages.load();
-        if (this.superseded(generation)) return;
-        // A page that changed the layout meanwhile has the outgoing book tell of it,
-        // and that listener may have turned it.
-        this.abandonInFlightTurn();
         if (this.superseded(generation)) return;
         this.loadingPages = null;
 
