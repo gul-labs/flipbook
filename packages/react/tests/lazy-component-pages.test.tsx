@@ -1621,13 +1621,82 @@ describe('a waiting page that writes its own attributes', () => {
     expect(page.style.opacity).toBe('0.5');
   });
 
-  test('nearly to the limit is given all of it again after a timer', async () => {
-    const { expectHidden, rewrite } = waitingPage();
-    for (let round = 0; round < 3; round += 1) {
-      await rewrite(950);
-      expectHidden();
-      await timers();
+  test.each([{ rounds: [1000, 1] }, { rounds: [990, 20] }, { rounds: [1000, 1000, 1000] }])(
+    'up to the limit is given all of it again after a timer: $rounds',
+    async ({ rounds }) => {
+      const { page, expectHidden, rewrite } = waitingPage();
+      for (const times of rounds) {
+        await rewrite(times);
+        expectHidden();
+        // Not by the last resort, which does not withstand another write.
+        expect(page.style.visibility).toBe('');
+        await timers();
+      }
+    },
+  );
+
+  test('past the limit is hidden as before from its next write after a timer', async () => {
+    const { page, expectHidden, rewrite } = waitingPage();
+    await rewrite(1001);
+    expect(page.style.visibility).toBe('hidden');
+    await timers();
+    await rewrite(1);
+    expectHidden();
+    expect(page.style.visibility).toBe('');
+    expect(page.style.position).toBe('');
+    frames();
+    expect(page.getAttribute('style')).not.toMatch(/hidden|absolute.*important/);
+  });
+
+  test('as it is hidden, and again after a timer, stays hidden', async () => {
+    let budget = 600;
+    class Reachable extends HTMLElement {
+      static observedAttributes = ['inert'];
+      attributeChangedCallback(): void {
+        if (!this.hasAttribute('inert') || budget === 0) return;
+        budget -= 1;
+        this.removeAttribute('inert');
+      }
     }
+    customElements.define('reachable-page', Reachable);
+    const page = document.body.appendChild(document.createElement('reachable-page'));
+    const waiting = waitingPages();
+    waiting.hide([page]);
+    expect(budget).toBe(0);
+    await timers();
+    for (let i = 0; i < 500; i += 1) {
+      page.style.display = 'flex';
+      await Promise.resolve();
+    }
+    expect(page.style.display).toBe('none');
+    expect(page.style.visibility).toBe('');
+    waiting.release();
+    expect(page.style.display).toBe('flex');
+    page.remove();
+  });
+
+  test('or those of another as it is released leaves that one hidden', () => {
+    const other = document.body.appendChild(document.createElement('div'));
+    class Exposes extends HTMLElement {
+      static observedAttributes = ['inert'];
+      attributeChangedCallback(): void {
+        if (this.hasAttribute('inert')) return;
+        other.style.display = 'flex';
+        other.removeAttribute('inert');
+      }
+    }
+    customElements.define('exposes-another', Exposes);
+    const page = document.body.appendChild(document.createElement('exposes-another'));
+    const waiting = waitingPages();
+    waiting.hide([page, other]);
+    page.remove();
+    waiting.forgetDetached();
+    expect(page.hasAttribute('inert')).toBe(false);
+    expect(other.style.display).toBe('none');
+    expect(other.hasAttribute('inert')).toBe(true);
+    waiting.release();
+    expect(other.style.display).toBe('flex');
+    other.remove();
   });
 
   test.each([{ tasks: [60, 60] }, { tasks: [50, 55, 6] }, { tasks: [200, 200, 200, 200] }])(

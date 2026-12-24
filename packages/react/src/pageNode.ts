@@ -3,7 +3,7 @@
  * can define any of these as its own, and a form's fields shadow the form's
  * members (`<input name="contains">`).
  */
-const { get } = Reflect as { get: <T>(target: object, name: string, receiver: Node) => T };
+export const { get } = Reflect as { get: <T>(target: object, name: string, receiver: Node) => T };
 
 export const parentOf = (page: Node): ParentNode | null => get(Node.prototype, 'parentNode', page);
 

@@ -188,7 +188,7 @@ for (const { what, turn, onTurn, onBlur, changes, at, focus } of [
     onBlur: 0,
     changes: [1, 0],
     at: 0,
-    focus: '[data-n="0"] button',
+    focus: '#root > *',
   },
 ] as const) {
   test(`${what} is not undone by a render inside \`onPageChange\``, async ({ lab }) => {
@@ -223,3 +223,38 @@ for (const { what, turn, onTurn, onBlur, changes, at, focus } of [
     expect(blurs).toBe(onBlur === null ? null : '1');
   });
 }
+
+// From inside a shadow root, its host gets the focus without an event to tell.
+test('a consumer that focuses the shadow host around the book keeps it there', async ({ lab }) => {
+  const props = { flippingTime: 200 };
+  await lab.open({ count: 6, where: 'shadow root', props }, 'real');
+  await lab.page.evaluate(() => {
+    const { lab: book } = window;
+    const host = document.getElementById('root')!;
+    host.tabIndex = -1;
+    book.container().querySelector<HTMLElement>('[data-n="0"] button')!.focus();
+    book.onTurn = () => host.focus();
+    book.book().flipNext();
+  });
+  await expect.poll(() => lab.at()).toBe(1);
+  await expect.poll(() => lab.state()).toBe('read');
+  await lab.page.waitForTimeout(100);
+  const inside = () => (window.lab.tree() as ShadowRoot).activeElement === null;
+  expect(await lab.page.evaluate(inside)).toBe(true);
+  expect(await lab.page.evaluate(() => document.activeElement?.id)).toBe('root');
+});
+
+test('a control that turns the book as it gets the focus and as it loses it', async ({ lab }) => {
+  await lab.open({ count: 6, props: { flippingTime: 200 } }, 'real');
+  await lab.page.getByRole('button', { name: 'go 0' }).evaluate((button) => {
+    const { lab: book } = window;
+    button.addEventListener('focus', () => {
+      if (book.changes.length < 12) book.book().turnToPage(1);
+    });
+    button.addEventListener('blur', () => void book.book().turnToPage(0));
+    button.focus();
+  });
+  await lab.page.waitForTimeout(500);
+  expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1, 0]);
+  await expect(lab.page.locator('#root > *')).toBeFocused();
+});

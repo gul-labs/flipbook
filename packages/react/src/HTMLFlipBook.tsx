@@ -30,7 +30,7 @@ import {
 } from '@gullabs/flipbook-core';
 import { createPortal } from 'react-dom';
 import { isDevelopment } from './development';
-import { focusOwner } from './focusOwner';
+import { focusIn, treesAround } from './focus';
 import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
 import { holds, isAttached, parentOf } from './pageNode';
@@ -84,6 +84,14 @@ const turnsAnimate = (engine: PageFlip): boolean => {
   const query = window.matchMedia('(prefers-reduced-motion: reduce)') as MediaQueryList | undefined;
   return query?.matches !== true;
 };
+
+/** The focus of a page that turns away, until the end of the task that turned it. */
+interface Rescue {
+  /** What has the focus on a page of this book, or had it last. */
+  control: Element | null;
+  /** The pages that are not `inert` yet for its sake. */
+  kept: Set<HTMLElement>;
+}
 
 /**
  * How long a press may keep the lazy window waiting. The release of a press can
@@ -673,64 +681,27 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      *
      * A page that turns away can hold the focus. A browser takes it off a hidden
      * page at the end of the frame that hides it, and the reader is back at the
-     * top of the document. So the book takes the focus itself, once, at the end
-     * of the task that hid the page:
+     * top of the document. So the book takes the focus itself:
      *
-     * - not before: moving the focus runs the consumer's `blur` listeners, which
-     *   may turn the book, and until the consumer has heard all of the turn it may
-     *   turn it back. `inert` on the page would do the same, so that waits too;
+     * - once, at the end of the task that hid the page. Moving the focus runs the
+     *   consumer's `blur` listeners, which may turn the book, and until the
+     *   consumer has heard all of the turn it may turn it back. `inert` on the
+     *   page would do the same, so that waits too;
      * - only if the page is still away, or the control is gone;
-     * - only if nobody else has the focus, in any tree around the book.
+     * - only if the focus has gone nowhere else meanwhile, in any tree around the
+     *   book, even if it did not stay there.
      *
-     * Whoever finds the focus on a page that leaves calls `lookAfterFocus`. Only
-     * `settleFocus` moves it.
+     * It never focuses anything but its own root: what the consumer does in
+     * `focus` and `blur` listeners would answer that.
      */
-    const rescue = useRef<{
-      /** What had the focus: the element in the book's own tree. */
-      control: Element;
-      /** The same, or the element inside its shadow root. */
-      inner: Element;
-      /** The pages that are not `inert` yet for its sake. */
-      kept: Set<HTMLElement>;
-    } | null>(null);
-    const settleFocus = useCallback((): void => {
-      const settling = rescue.current;
-      const root = rootRef.current;
-      if (settling === null || root === null) {
-        rescue.current = null;
-        return;
-      }
-      const isAway = (element: Element): boolean => {
-        if (!isAttached(element)) return true;
-        const engine = engineRef.current;
-        // It took its pages out of the document.
-        if (engine === null || engine.isDestroyed()) return false;
-        const index = pagesIn(engine).findIndex((page) => page !== null && holds(page, element));
-        if (index !== -1) return !engine.getVisiblePages().includes(index);
-        // Not the engine's: about to wait out of sight, or not the book's to hide.
-        return [...settling.kept].some((page) => holds(page, element));
-      };
-      if (isAway(focusOwner(root) ?? settling.control)) {
-        root.focus({ preventScroll: true });
-        // A `blur` listener that turned the book back wants the reader there. A
-        // browser focuses nothing on a page before the engine has drawn it: that
-        // is in the next frame, whose callbacks the engine is the first of.
-        if (!isAway(settling.control)) {
-          requestAnimationFrame(() => {
-            if (rootRef.current !== root || focusOwner(root) !== root) return;
-            if (isAway(settling.control)) return;
-            (settling.inner as HTMLElement).focus({ preventScroll: true });
-          });
-        }
-      }
-      // A listener focused a page and turned it away: that has its own end.
-      if (rescue.current !== settling) return;
-      rescue.current = null;
+    const rescue = useRef<Rescue | null>(null);
+    /** What the pages kept for the focus have waited for. A `blur` may have turned the book. */
+    const hideKept = useCallback((kept: ReadonlySet<HTMLElement>): void => {
       const engine = engineRef.current;
       if (engine === null || engine.isDestroyed()) return;
       const pages = pagesIn(engine);
       const visible = engine.getVisiblePages();
-      for (const page of settling.kept) {
+      for (const page of kept) {
         const index = pages.indexOf(page);
         if (index === -1) waiting.current?.hide([page]);
         else if (!visible.includes(index)) page.setAttribute('inert', '');
@@ -738,20 +709,48 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     }, []);
     const lookAfterFocus = useCallback((): void => {
       const root = rootRef.current;
-      const host = pageHostRef.current;
-      const control = root && focusOwner(root);
-      if (!host || !control || !host.contains(control)) return;
-      const before = rescue.current;
-      if (before?.control === control) return;
-      let inner = control;
-      while (inner.shadowRoot?.activeElement) inner = inner.shadowRoot.activeElement;
-      rescue.current = { control, inner, kept: before?.kept ?? new Set() };
-      queueMicrotask(settleFocus);
-    }, [settleFocus]);
+      if (rescue.current !== null || root === null || !isAttached(root)) return;
+      const trees = treesAround(root);
+      const onPage = (): Element | null => {
+        const focused = focusIn(trees) ?? null;
+        const host = pageHostRef.current;
+        return host !== null && holds(host, focused) ? focused : null;
+      };
+      const control = onPage();
+      if (control === null) return;
+      const own: Rescue = { control, kept: new Set() };
+      rescue.current = own;
+      const follow = (): void => {
+        own.control = onPage();
+      };
+      for (const { tree } of trees) tree.addEventListener('focusin', follow, true);
+      queueMicrotask(() => {
+        for (const { tree } of trees) tree.removeEventListener('focusin', follow, true);
+        rescue.current = null;
+        const engine = engineRef.current;
+        const live = engine !== null && !engine.isDestroyed();
+        const pages = live ? pagesIn(engine) : [];
+        const visible = live ? engine.getVisiblePages() : [];
+        const { control: last, kept } = own;
+        const isAway = (element: Element): boolean => {
+          if (!isAttached(element)) return true;
+          const index = pages.findIndex((page) => page !== null && holds(page, element));
+          if (index !== -1) return !visible.includes(index);
+          // Not the engine's: about to wait out of sight, or not the book's to hide.
+          return [...kept].some((page) => holds(page, element));
+        };
+        const focused = focusIn(trees);
+        if (last !== null && (focused === last || focused === null) && isAway(last)) {
+          rootRef.current?.focus({ preventScroll: true });
+        }
+        hideKept(kept);
+      });
+    }, [hideKept]);
     /** Whether the page has to stay reachable until the focus is settled. */
     const keepForFocus = useCallback((page: HTMLElement): boolean => {
-      if (rescue.current === null || !holds(page, rescue.current.control)) return false;
-      rescue.current.kept.add(page);
+      const own = rescue.current;
+      if (own === null || !holds(page, own.control)) return false;
+      own.kept.add(page);
       return true;
     }, []);
     /** Hide every page React has mounted, but for those the engine holds. */
@@ -2015,7 +2014,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const visible = new Set(visiblePages);
 
       /*
-       * Rescue focus BEFORE inerting, not after: `settleFocus` does both.
+       * Rescue focus BEFORE inerting, not after: `lookAfterFocus` does both.
        *
        * A turn can happen while focus sits on a control inside the leaf that is
        * turning away — a click on the consumer's "next" button, a programmatic

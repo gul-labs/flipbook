@@ -25,7 +25,7 @@ interface Hidden {
   /** How often its owner has undone the hiding since the browser last ran a timer. */
   undone: number;
   /** The owner's `visibility` and `position`, once those are what hides it. */
-  outOfSight: [visibility: Declaration, position: Declaration] | null;
+  outOfSight: { visibility: Declaration; position: Declaration } | null;
 }
 
 /**
@@ -54,23 +54,41 @@ const read = (page: HTMLElement, name: string): Declaration => ({
 export function waitingPages(): WaitingPages {
   const hidden = new Map<HTMLElement, Hidden>();
 
+  /** Undo the last resort, but for what the owner has written over it. */
+  const backInSight = (page: HTMLElement, state: Hidden): void => {
+    if (state.outOfSight === null) return;
+    const ours = { visibility: 'hidden', position: 'absolute' };
+    for (const [name, value] of Object.entries(ours) as Array<[keyof typeof ours, string]>) {
+      const now = read(page, name);
+      const own = state.outOfSight[name];
+      if (now.value === value && now.priority === 'important') {
+        page.style.setProperty(name, own.value, own.priority);
+      }
+    }
+    state.outOfSight = null;
+  };
+
   /** Whether it had to write, which can run the page's own code. */
   const cover = (page: HTMLElement, state: Hidden): boolean => {
     const display = read(page, 'display');
     const shown = display.value !== 'none' || display.priority !== 'important';
+    const reachable = !page.hasAttribute('inert');
+    if (!shown && !reachable) return false;
     if (shown) state.display = display;
-    if (state.outOfSight !== null) return false;
-    if (state.undone > PATIENCE) {
+    if (state.outOfSight !== null) {
+      // Not before a timer has run, and then only if its owner writes again.
+      if (state.undone >= PATIENCE) return false;
+      backInSight(page, state);
+    }
+    if (state.undone >= PATIENCE) {
       // Written once, whatever becomes of it: what does not answer cannot loop.
-      state.outOfSight = [read(page, 'visibility'), read(page, 'position')];
+      state.outOfSight = { visibility: read(page, 'visibility'), position: read(page, 'position') };
       page.style.setProperty('visibility', 'hidden', 'important');
       page.style.setProperty('position', 'absolute', 'important');
       return false;
     }
-    const reachable = !page.hasAttribute('inert');
     if (shown) page.style.setProperty('display', 'none', 'important');
     if (reachable) page.setAttribute('inert', '');
-    if (!shown && !reachable) return false;
     state.undone += 1;
     return true;
   };
@@ -82,6 +100,7 @@ export function waitingPages(): WaitingPages {
     do {
       wrote = false;
       for (const [page, state] of hidden) wrote = cover(page, state) || wrote;
+      if (wrote) calm ??= setTimeout(calmDown);
     } while (wrote);
     // So these are our own writes, and what they have already answered.
     observer?.takeRecords();
@@ -96,13 +115,7 @@ export function waitingPages(): WaitingPages {
   };
 
   // Absent in some test and embedded DOMs: pages are then hidden once.
-  const observer =
-    typeof MutationObserver === 'undefined'
-      ? null
-      : new MutationObserver(() => {
-          coverAll();
-          calm ??= setTimeout(calmDown);
-        });
+  const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(coverAll);
 
   const release = (pages: Iterable<HTMLElement>): void => {
     // What the owner wrote since the observer last ran.
@@ -112,14 +125,12 @@ export function waitingPages(): WaitingPages {
       if (own === undefined) continue;
       hidden.delete(page);
       page.style.setProperty('display', own.display.value, own.display.priority);
-      if (own.outOfSight !== null) {
-        const [visibility, position] = own.outOfSight;
-        page.style.setProperty('visibility', visibility.value, visibility.priority);
-        page.style.setProperty('position', position.value, position.priority);
-      }
+      backInSight(page, own);
       if (page.getAttribute('style') === '') page.removeAttribute('style');
       page.removeAttribute('inert');
     }
+    // What a page did to another as it was released goes unheard after this.
+    coverAll();
     if (hidden.size === 0) {
       clearTimeout(calm);
       calm = undefined;
@@ -141,7 +152,8 @@ export function waitingPages(): WaitingPages {
         if (hidden.has(page)) continue;
         hidden.set(page, {
           display: { value: '', priority: '' },
-          undone: 0,
+          // The first time it is hidden undoes nothing.
+          undone: -1,
           outOfSight: null,
         });
         observer?.observe(page, { attributeFilter: ['style', 'inert'] });
