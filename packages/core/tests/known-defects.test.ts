@@ -861,6 +861,85 @@ describe('FB-D6 a page whose copy is built differently', () => {
   });
 });
 
+describe('FB-D6 no page content stops a turn', () => {
+  const turn = (html: string, prepare?: (page: HTMLElement) => void) => {
+    const { book, pages } = makeBook({ pageCount: 4, flippingTime: 400 });
+    const page = pages[0] as HTMLElement;
+    page.innerHTML = html;
+    prepare?.(page);
+    expect(book.flipNext()).toBe(true);
+    const copy = book.getBlockElement().querySelector<HTMLElement>('[data-stf-clone]');
+    if (copy === null) throw new Error('no fold copy');
+    return copy;
+  };
+
+  const embeds = ['select', 'video', 'audio', 'iframe', 'object', 'embed'];
+  for (const [language, ns] of [
+    ['svg', 'http://www.w3.org/2000/svg'],
+    ['math', 'http://www.w3.org/1998/Math/MathML'],
+    ['none', null],
+  ] as const) {
+    test.each(embeds)(`<%s> of the ${language} namespace is not the HTML element`, (tag) => {
+      const copy = turn('<p>x</p>', (page) => {
+        const root = document.createElementNS(ns, language);
+        root.append(document.createElementNS(ns, tag));
+        page.append(root);
+      });
+      // Copied like any other element: no stand-in, and no HTML member read.
+      expect(copy.querySelector(tag)?.namespaceURI).toBe(ns);
+      expect(copy.querySelector('[data-stf-embed], canvas')).toBeNull();
+    });
+  }
+
+  test('the HTML ones beside them are still handled', () => {
+    const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => undefined);
+    const copy = turn(
+      '<svg><select></select><video></video></svg><select><option>a<option>b</select>' +
+        '<video></video><audio></audio>',
+      (page) => {
+        (page.querySelector(':scope > select') as HTMLSelectElement).selectedIndex = 1;
+      },
+    );
+    expect(copy.querySelector<HTMLSelectElement>(':scope > select')?.selectedIndex).toBe(1);
+    expect(copy.querySelectorAll(':scope > canvas, :scope > [data-stf-embed]')).toHaveLength(2);
+    expect(copy.querySelector(':scope > video, :scope > audio')).toBeNull();
+    // Two copies silenced; neither the originals nor the SVG one were touched.
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  // As a form's fields do in a browser (`<input name="matches">`), which jsdom does
+  // not copy: `e2e/known-defects.spec.ts` has that. Without a setter, a write throws.
+  test.each([
+    ['matches', null],
+    ['parentElement', 5],
+    ['scrollTop', 40],
+    ['style', null],
+  ])('an element whose own %s is something else', (name, value) => {
+    const tag = `shadows-${name.toLowerCase()}`;
+    customElements.define(
+      tag,
+      class extends HTMLElement {
+        constructor() {
+          super();
+          Object.defineProperty(this, name, { get: () => value });
+        }
+      },
+    );
+    const copy = turn(
+      `<${tag}><p>x</p></${tag}><select><option>a<option>b</select><i>y</i>`,
+      (page) => {
+        (page.querySelector(tag) as HTMLElement).scrollLeft = 7;
+        (page.querySelector('p') as HTMLElement).scrollTop = 40;
+        (page.querySelector('select') as HTMLSelectElement).selectedIndex = 1;
+        (page.querySelector('i') as HTMLElement).scrollTop = 9;
+      },
+    );
+    // That one is skipped if it has to be; what is beside it is not.
+    expect(copy.querySelector('select')?.selectedIndex).toBe(1);
+    expect(copy.querySelector('i')?.scrollTop).toBe(9);
+  });
+});
+
 describe('FB-D5 the DOM follows the page order', () => {
   const moves: Element[] = [];
 
@@ -929,6 +1008,14 @@ describe('FB-D5 the DOM follows the page order', () => {
     expect(leavesIn(book)).toEqual([a, b, c, d]);
     expect([...insert.mock.calls, ...append.mock.calls]).toEqual([]);
     expect(book.getPageElement(0)).toBe(d);
+  });
+
+  test('without moveBefore a new page goes in behind the page before it (KNOWN-LIMITATIONS)', () => {
+    const { book } = unloaded();
+    const [a, b, c, added] = makePages(4) as [HTMLElement, HTMLElement, HTMLElement, HTMLElement];
+    book.loadFromHTML([a, b, c]);
+    book.updateFromHtml([c, b, added, a]);
+    expect(leavesIn(book)).toEqual([a, b, added, c]);
   });
 
   test('a page the caller put into the block is never moved', () => {

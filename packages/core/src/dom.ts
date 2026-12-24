@@ -24,10 +24,25 @@ export function isElement(target: EventTarget | null | undefined): target is Ele
 }
 
 /**
+ * Whether this is the HTML element the selector names. A tag name alone also
+ * matches in an SVG or MathML subtree, where `<select>` or `<video>` is an
+ * unknown element with none of the members. By namespace for the reason given at
+ * {@link isElement}; `http://www.w3.org/1999/xhtml` is the only one that ends so.
+ */
+export function isHtml(element: Element, tags: string): element is HTMLElement {
+  // Not `element.matches`, which a form's `<input name="matches">` shadows. Asked
+  // first: what it lets through is no form, so its `namespaceURI` is its own.
+  return (
+    Element.prototype.matches.call(element, tags) &&
+    element.namespaceURI?.endsWith('/xhtml') === true
+  );
+}
+
+/**
  * ClassList mutators that no-op when the class is already present/absent
  * (PLAN-3.1 B3.4). Per-frame draw paths used unconditional add/remove, which
  * the write recorder counts even when the DOM attribute is unchanged.
- * Do NOT use these in setOrientation/setDensity/setDrawingDensity — those are
+ * Do NOT use these in setOrientation/setDrawingDensity — those are
  * per-event and their remove-then-add pattern is load-bearing.
  */
 export function addClass(el: HTMLElement, cls: string): void {

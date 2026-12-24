@@ -34,13 +34,14 @@ type AdoptedLeaf = {
    */
   cssText: string;
   /**
-   * Engine class names the leaf ALREADY carried at adoption time.
+   * The engine's class names, without those the leaf ALREADY carried at adoption
+   * time.
    *
    * `--left` and `--right` are plausible names for a consumer to use, and this
    * engine adds them. Releasing must not strip a class the consumer brought
-   * with them, so the ones already present are excluded from the removal.
+   * with them.
    */
-  preexistingEngineClasses: string[];
+  engineClasses: string[];
   /**
    * Where the leaf was before it was moved into `.stf__block`.
    *
@@ -378,7 +379,9 @@ export class UI {
     // them still inside deletes the consumer's own DOM: a vanilla book that
     // is destroyed and re-created (hot reload, mode switch, route remount)
     // came back empty. Hand the adopted leaves back first.
-    this.releaseNodes();
+    // (`clear()` moves exactly those, and leaves React's portalled pages and the
+    // render's shadows where it found them.)
+    this.clear();
 
     this.distElement.remove();
     this.wrapper.remove();
@@ -403,17 +406,6 @@ export class UI {
       if (!host.classes.includes(name)) parentElement.classList.remove(name);
     }
     Object.assign(parentElement.style, host.styles);
-  }
-
-  /**
-   * Hand back caller-owned nodes this UI moved into `distElement`, before the
-   * block is removed in `destroy()`.
-   *
-   * `clear()` moves exactly the leaves this UI adopted and leaves everything
-   * else (React's portalled pages, the render's shadows) where it found them.
-   */
-  private releaseNodes(): void {
-    this.clear();
   }
 
   /**
@@ -442,11 +434,8 @@ export class UI {
    *   `className` to the adoption-time value would silently discard those. So
    *   exactly the engine's own class names come off — minus any the leaf
    *   already had when it was adopted.
-   *
-   * @param generation - Stop when a newer load has begun: this UI is still the
-   *   book's, and the pages left in it are that load's to keep or drop.
    */
-  public clear(generation?: number): void {
+  public clear(): void {
     // Hand back only what we took, to WHERE we took it from. See `adopted`.
     //
     // Reverse order, and that is load-bearing: consecutive pages are each
@@ -463,14 +452,9 @@ export class UI {
     for (const [item, original] of Array.from(this.adopted).sort(
       ([, a], [, b]) => b.order - a.order,
     )) {
-      // Putting a page back runs its `connectedCallback`. One that loads other
-      // pages may take over some of the rest, and those stay in its book.
-      if (this.adopted.get(item) !== original) continue;
-      this.undress(item);
-      this.adopted.delete(item);
+      if (!this.undress(item, original)) continue;
       this.restorePosition(item, original, following);
       following = item;
-      if (generation !== undefined && this.app[LOAD_GENERATION] !== generation) return;
     }
   }
 
@@ -503,23 +487,28 @@ export class UI {
   }
 
   /**
-   * Undo the engine's styling of one adopted leaf. See `clear()` for why the
-   * inline style is restored but the classes are only subtracted. No-op for a
-   * node this UI never adopted.
+   * Undo the engine's styling of one adopted leaf and forget it, before it is
+   * moved. See `clear()` for why the inline style is restored but the classes are
+   * only subtracted.
+   *
+   * `false` when the leaf is no longer the caller's to move. Either write runs
+   * the page's `attributeChangedCallback`, and one that loads other pages has
+   * dropped this leaf, taken it over, or kept it (see `updateItems`).
    */
-  private undress(item: HTMLElement): void {
-    const original = this.adopted.get(item);
-    if (original === undefined) return;
+  private undress(item: HTMLElement, original: AdoptedLeaf): boolean {
+    const taken = (): boolean => this.adopted.get(item) !== original;
+
+    if (taken()) return false;
+    item.classList.remove(...original.engineClasses);
+    if (taken()) return false;
+    item.style.cssText = original.cssText;
+    if (taken()) return false;
 
     // Or the entry keeps this UI, and the whole engine behind it, alive for as
     // long as the consumer keeps the page.
     leafOwner.delete(item);
-
-    item.style.cssText = original.cssText;
-
-    for (const name of ENGINE_LEAF_CLASSES) {
-      if (!original.preexistingEngineClasses.includes(name)) item.classList.remove(name);
-    }
+    this.adopted.delete(item);
+    return true;
   }
 
   /**
@@ -540,19 +529,14 @@ export class UI {
       // out of the new book.
       const owner = leafOwner.get(item);
       const inherited = owner?.adopted.get(item);
-      if (owner && inherited) {
-        owner.undress(item);
-        owner.adopted.delete(item);
-      }
+      if (owner && inherited && !owner.undress(item, inherited)) return;
       leafOwner.set(item, this);
 
       this.adopted.set(
         item,
         inherited ?? {
           cssText: item.style.cssText,
-          preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
-            item.classList.contains(name),
-          ),
+          engineClasses: ENGINE_LEAF_CLASSES.filter((name) => !item.classList.contains(name)),
           // Captured HERE for the same reason the inline style is: after
           // the move below the node's neighbours are the engine's, not the
           // consumer's, and the original position is unrecoverable.
@@ -567,7 +551,7 @@ export class UI {
   }
 
   /**
-   * Adopt the pages of one load, in order. `false` when a page ended it.
+   * Adopt the pages of one load, in order, until done or a page ends it.
    *
    * Moving a page runs its `connectedCallback` and `disconnectedCallback`, and
    * one that loads other pages, or destroys the engine, has replaced this load.
@@ -582,7 +566,7 @@ export class UI {
   private adoptAll(
     items: NodeListOf<HTMLElement> | HTMLElement[],
     generation = this.app[LOAD_GENERATION],
-  ): boolean {
+  ): void {
     const dist = this.distElement;
     const placed: HTMLElement[] = [];
 
@@ -603,15 +587,14 @@ export class UI {
           if (this.adopted.has(page)) {
             dist.moveBefore(page, stays ? item : previous.nextSibling);
           }
-          if (this.app[LOAD_GENERATION] !== generation) return false;
+          if (this.app[LOAD_GENERATION] !== generation) return;
         }
       }
 
-      if (this.app[LOAD_GENERATION] !== generation) return false;
+      if (this.app[LOAD_GENERATION] !== generation) return;
       // Unless its own `connectedCallback` took it out again.
       if (item.parentElement === dist) placed.push(item);
     }
-    return true;
   }
 
   /**
@@ -629,38 +612,31 @@ export class UI {
     // was superseded half way has left some. `innerHTML = ''` also wiped
     // the render's shadow elements, and it deletes nodes a framework may
     // still consider its own (React portals its pages in here).
-    for (const previous of Array.from(this.adopted.keys())) {
+    for (const [previous, original] of Array.from(this.adopted)) {
       // Only leaves we adopted are ours to delete. A framework that rendered
       // its page into the block still owns that node — removing it here is the
       // same stale-parent failure `clear()` used to cause, just on the other
       // side of the lifecycle. React removes its own pages; we must not.
-      if (!next.has(previous)) {
+      if (next.has(previous)) {
+        // A record of its own, so that an older call that was handing this leaf
+        // back, and is still running, sees that it no longer may.
+        this.adopted.set(previous, { ...original });
+      } else {
         // Undress before dropping it: the consumer handed this node over and
         // may well keep and reuse it, and a detached node still carrying
         // `position:absolute` and a `clip-path` is the same U1 failure as one
         // handed back by `clear()`.
-        this.undress(previous);
-        this.adopted.delete(previous);
-        previous.remove();
+        if (this.undress(previous, original)) previous.remove();
         if (this.app[LOAD_GENERATION] !== generation) return;
       }
     }
 
-    if (!this.adoptAll(items, generation)) return;
+    this.adoptAll(items, generation);
+    // A newer load has bound its own, and `destroy()` wants none.
+    if (this.app[LOAD_GENERATION] !== generation) return;
 
+    // No draw cache to bust (B3.1): the caller builds a new `Page` for every leaf.
     this.setHandlers();
-
-    // B3.1: adopt/release may restore consumer cssText or bring a leaf whose
-    // inline styles changed while the engine was not looking. Bust every
-    // leaf memo so the next draw re-stamps (no-op if the collection is empty
-    // mid-updateFromHtml — new Pages start with a fresh cache anyway).
-    if (!this.app.isDestroyed()) {
-      try {
-        this.app[GET_COLLECTION]().invalidateDrawCache();
-      } catch {
-        // NOT_LOADED
-      }
-    }
   }
 
   public update(): void {

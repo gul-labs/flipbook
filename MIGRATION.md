@@ -364,9 +364,11 @@ Handler renames (all receive payloads directly, no `.data`):
   one `onPageChange` follows, as before. A `page` the book does not
   have is reported through `onTurnRejected` once, not on every render.
 - **Turns requested by a page while it is added or handed back** (3.2.4). A
-  custom element that asks for a turn from `connectedCallback` or
-  `disconnectedCallback` during `loadFromHTML` / `updateFromHtml` gets `false`
-  and one `turnRejected` with `superseded`. `flipToPage` and `turnToPage`
+  custom element that asks for a turn from `connectedCallback`,
+  `disconnectedCallback` or `attributeChangedCallback` during `loadFromHTML` /
+  `updateFromHtml` gets `false` and one `turnRejected` with `superseded`. That
+  holds until all the old pages are handed back, also when one of them has loaded
+  a newer book meanwhile; listeners of that newer load can turn it. `flipToPage` and `turnToPage`
   called there no longer throw `PAGE_NOT_IN_SPREAD` / `INVALID_PAGE`.
 - **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
   reports where it opened, a turn that `page` would undo at once returns

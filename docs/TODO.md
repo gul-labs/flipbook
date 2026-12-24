@@ -85,8 +85,11 @@ Each was reproduced with an executed probe. The open ones need a design decision
       or a host element around the component. A press held still for
       more than a second while the lazy window moves is dropped, as in 3.2.3.
 - [x] **FB-D9 A load started by a page's own `connectedCallback`** (or
-      `disconnectedCallback`) while the engine adopts pages or hands them back:
-      the newest load wins and the older one stops. Turns from there are refused.
+      `disconnectedCallback`, `adoptedCallback`, `attributeChangedCallback`) at
+      any write the engine makes to a page, the fold copy included: the newest
+      request wins and the older one stops. Turns from there are refused while
+      pages are replaced. `packages/core/tests/reentrancy.test.ts` tries every
+      request from every such callback.
       (2026-12-23)
 - [x] **FB-D10 A React remount kept the old host size.** The newest `style`
       wins, also on unmount, `ref.destroy()`, `<Activity>` and when `autoSize`

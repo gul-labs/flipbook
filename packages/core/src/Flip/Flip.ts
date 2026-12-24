@@ -312,11 +312,13 @@ export class Flip {
     // AN1's guard cannot cover this: it runs before `start()`, and the window
     // opens after. This is the same rule applied at the only other point in a
     // turn's setup where the engine calls out to consumer code.
+    //
+    // And so does making the fold copy, for a page with code of its own.
+    if (this.turnGeneration === generation) this.installFlippingPages();
     if (this.turnGeneration !== generation) {
       this.refusal = 'superseded';
       return false;
     }
-    this.installFlippingPages();
 
     const corner = calc.getCorner() === FlipCorner.BOTTOM ? 'bottom' : 'top';
     // SAME local curl for forward and back. BACK looks right on screen
@@ -423,7 +425,6 @@ export class Flip {
     this.bottomPage = this.app[GET_COLLECTION]().getBottomPage(direction);
     if (this.render.getOrientation() === Orientation.LANDSCAPE) {
       this.flippingPage = this.app[GET_COLLECTION]().getFlippingPage(direction);
-      this.applyLandscapeDensity(direction, this.flippingPage);
     } else {
       this.flippingPage = null;
     }
@@ -438,16 +439,21 @@ export class Flip {
     // ...and the calculation is geometry, so it takes the mirrored side. This
     // is what stops the RTL mirror from being applied a second time inside
     // `convertToPage`, which derives local x FROM the direction it is given.
-    this.calc = new FlipCalculation(
+    const calc = new FlipCalculation(
       foldSide(direction, this.app.getSettings().readingDirection === 'rtl'),
       own.corner,
       rect.pageWidth,
       rect.height,
     );
+    this.calc = calc;
     this.turnGeneration += 1;
     this.begun += 1;
 
-    return true;
+    // Last: the class it writes can run the page's own code, and that may end
+    // this turn, but only one that has begun.
+    if (this.flippingPage) this.applyLandscapeDensity(direction, this.flippingPage);
+    if (this.calc !== calc) this.refusal = 'superseded';
+    return this.calc === calc;
   }
 
   /**
@@ -460,8 +466,16 @@ export class Flip {
   private installFlippingPages(): void {
     if (this.flippingPage !== null) return;
     if (this.calc === null) return;
+    const generation = this.turnGeneration;
     try {
       const mover = this.app[GET_COLLECTION]().getFlippingPage(this.turnDirection);
+
+      // Making the copy can run the page's own code, and that may end this turn.
+      if (this.turnGeneration !== generation) {
+        // Unless the newer turn moves the same copy.
+        if (mover !== (this.flippingPage as Page | null)) mover.getCopyOwner()?.hideTemporaryCopy();
+        return;
+      }
 
       // A hard leaf cannot be copied, so a BACK turn off one moves the leaf that
       // lands instead. That is the destination, `bottomPage`; the collection can
@@ -503,10 +517,8 @@ export class Flip {
     // stop re-marking on every later turn.
     if (neighbour === null || flippingPage.getDensity() === neighbour.getDensity()) return;
 
-    for (const page of [flippingPage, neighbour]) {
-      page.setDrawingDensity(PageDensity.HARD);
-      this.densityOverrides.push(page);
-    }
+    this.densityOverrides = [flippingPage, neighbour];
+    for (const page of this.densityOverrides) page.setDrawingDensity(PageDensity.HARD);
   }
 
   /**
@@ -543,8 +555,11 @@ export class Flip {
 
       this.render.setPageRect(calc.getRect());
 
+      // Either can run the page's own code, and that may end this turn.
       this.render.setBottomPage(bottomPage);
+      if (this.calc !== calc) return;
       this.render.setFlippingPage(flippingPage);
+      if (this.calc !== calc) return;
 
       const shadowStart = calc.getShadowStartPoint();
 
@@ -961,6 +976,8 @@ export class Flip {
       // land before the next paint, so nothing flashes. A parked hover peel
       // (`needReset: false`) keeps its copy.
       if (needReset) this.flippingPage?.getCopyOwner()?.hideTemporaryCopy();
+      // Removing it can run the page's own code, and that may end this turn.
+      if (this.turnGeneration !== generation) return;
 
       if (isTurned) {
         // A `flipToPage` re-installs its phantom index for exactly this

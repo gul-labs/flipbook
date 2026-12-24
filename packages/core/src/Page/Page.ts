@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { addClass, removeClass } from '../dom';
+import { addClass, engineDiv, isHtml, removeClass } from '../dom';
 import { foldPolygon } from '../geometry';
 import type { Point } from '../BasicTypes';
 import { foldFill } from '../Render/pageBackground';
@@ -114,11 +114,12 @@ export class Page {
   private orientation: PageOrientation = PageOrientation.RIGHT;
 
   /** Density at creation */
-  private createdDensity: PageDensity;
+  private readonly createdDensity: PageDensity;
   /** Density at the time of rendering (Depends on neighboring pages) */
   private nowDrawingDensity: PageDensity;
 
-  private readonly element: HTMLElement;
+  /** The host's element; one of our own after {@link dispose}. */
+  private element: HTMLElement;
   private copiedElement: HTMLElement | null = null;
 
   private temporaryCopy: Page | null = null;
@@ -169,8 +170,7 @@ export class Page {
     this.render = render;
 
     this.element = element;
-    this.element.classList.add('stf__item');
-    this.element.classList.add(`--${density}`);
+    element.classList.add('stf__item', `--${density}`);
   }
 
   public newTemporaryCopy(): Page {
@@ -206,9 +206,9 @@ export class Page {
       // (unsupported). Never pause, seek, or reload the original. This runs
       // first so the markers below land on the element that is actually kept.
       const clone = this.element.cloneNode(true) as HTMLElement;
-      const scrollCopy = copyLiveState(this.element, clone);
-      this.copiedElement = freezeCloneMedia(this.element, clone);
-      this.copiedElement.style.backgroundColor = foldFill(this.render.getSettings().pageBackground);
+      const scrolls = copyLiveState(this.element, clone);
+      const copied = freezeCloneMedia(this.element, clone);
+      copied.style.backgroundColor = foldFill(this.render.getSettings().pageBackground);
 
       // RB6. `cloneNode(true)` duplicates the CONSUMER's subtree into the live
       // document for the length of a turn: their ids, their ARIA, their test
@@ -232,10 +232,10 @@ export class Page {
       // still resolves to the real page. `data-stf-clone` is the marker to
       // filter on when a duplicate would otherwise be ambiguous (a strict-mode
       // `getByTestId`, say).
-      this.copiedElement.style.pointerEvents = 'none';
-      this.copiedElement.setAttribute('aria-hidden', 'true');
-      this.copiedElement.setAttribute('inert', '');
-      this.copiedElement.setAttribute('data-stf-clone', '');
+      copied.style.pointerEvents = 'none';
+      copied.setAttribute('aria-hidden', 'true');
+      copied.setAttribute('inert', '');
+      copied.setAttribute('data-stf-clone', '');
 
       // `name` is what makes two controls one group. A checked radio joining the
       // document unchecks the reader's own, a second open <details> closes
@@ -244,22 +244,28 @@ export class Page {
       // Controls only: on a custom element (`<my-icon name>`) it is content.
       // The leaf itself may be one.
       const controls = 'input,select,textarea,button,details';
-      if (this.copiedElement.matches(controls)) this.copiedElement.removeAttribute('name');
-      for (const control of this.copiedElement.querySelectorAll(controls)) {
+      if (copied.matches(controls)) copied.removeAttribute('name');
+      for (const control of copied.querySelectorAll(controls)) {
         control.removeAttribute('name');
       }
 
-      parent.appendChild(this.copiedElement);
-      scrollCopy();
+      parent.appendChild(copied);
+      for (const scroll of scrolls) scroll();
 
-      const copy = new Page(this.render, this.copiedElement, this.nowDrawingDensity);
+      const copy = new Page(this.render, copied, this.nowDrawingDensity);
       copy.isTemporaryCopy = true;
       copy.copyOwner = this;
 
-      this.temporaryCopy = copy;
+      // Every write above can run the page's own code. If that turned the book, the
+      // newer turn has made its copy already.
+      if (this.getTemporaryCopy()) copied.remove();
+      else {
+        this.copiedElement = copied;
+        this.temporaryCopy = copy;
+      }
     }
 
-    return this.temporaryCopy;
+    return this.temporaryCopy as Page;
   }
 
   public getTemporaryCopy(): Page | null {
@@ -275,11 +281,12 @@ export class Page {
   }
 
   public hideTemporaryCopy(): void {
-    if (this.temporaryCopy !== null) {
-      this.copiedElement?.remove();
-      this.copiedElement = null;
-      this.temporaryCopy = null;
-    }
+    // Forgotten first: removing it runs `disconnectedCallback`.
+    const { copiedElement, temporaryCopy } = this;
+    this.copiedElement = null;
+    this.temporaryCopy = null;
+    copiedElement?.remove();
+    temporaryCopy?.dispose();
   }
 
   public draw(tempDensity?: PageDensity): void {
@@ -449,8 +456,8 @@ export class Page {
       return;
     }
 
-    const element = this.element;
-    const next = new Map<string, string>();
+    // Clear only what the engine itself may have written on an earlier frame.
+    const next = new Map<string, string>(ENGINE_STYLE_PROPS.map((property) => [property, '']));
 
     for (const declaration of css.split(';')) {
       const colon = declaration.indexOf(':');
@@ -459,13 +466,6 @@ export class Page {
       const property = declaration.slice(0, colon).trim();
       if (property !== '') next.set(property, declaration.slice(colon + 1).trim());
     }
-
-    // Clear only what the engine itself may have written on an earlier frame.
-    for (const property of ENGINE_STYLE_PROPS) {
-      if (!next.has(property)) element.style.removeProperty(property);
-    }
-
-    for (const [property, value] of next) element.style.setProperty(property, value);
 
     // The BACKGROUND is applied separately, never through the parsed string.
     //
@@ -506,12 +506,16 @@ export class Page {
     // defeat the per-frame write budget on every cache hit.
     if (background !== undefined) {
       const fill = foldFill(background);
-      element.style.setProperty('--stf-paper', fill);
-      element.style.setProperty('background-color', '#fff');
-      element.style.setProperty(
-        'background-image',
-        'linear-gradient(var(--stf-paper,#fff),var(--stf-paper,#fff))',
-      );
+      next.set('--stf-paper', fill);
+      next.set('background-color', '#fff');
+      next.set('background-image', 'linear-gradient(var(--stf-paper,#fff),var(--stf-paper,#fff))');
+    }
+
+    // `this.element` anew each time: a write can run the page's own code, and after
+    // that it may be another element. See `dispose`.
+    for (const [property, value] of next) {
+      if (value) this.element.style.setProperty(property, value);
+      else this.element.style.removeProperty(property);
     }
 
     this.lastEngineCss = css;
@@ -575,34 +579,6 @@ export class Page {
     this.invalidateDrawCache();
   }
 
-  /**
-   * NF1. The class follows the density, and it only did for ONE of the two
-   * setters.
-   *
-   * `setDrawingDensity` above syncs it; `setDensity` — which writes the page's
-   * PERMANENT density and is what `PageCollection.createSpread` calls to make a
-   * cover hard — did not. So an engine-inferred cover ended up
-   * `getDensity() === 'hard'` while its element still read
-   * `class="stf__item --soft"`. Consumer CSS written against `.stf__item.--hard`
-   * therefore never matched a cover, and `--soft` matched a leaf the engine
-   * draws through `drawHard` — the class asserted the opposite of the truth.
-   *
-   * Safe to overwrite, because this class is engine OUTPUT and not input: the
-   * density a consumer DECLARES is `data-density="hard"`, which
-   * `PageCollection.load` reads, and nothing anywhere reads `--hard` back.
-   * A consumer who styles against it is reading a value the engine publishes,
-   * so publishing the true one is the fix rather than the risk.
-   *
-   * It is also only safe to do now. Until `updateFromHtml` was reordered to
-   * adopt before loading (NF2), `UI.adopt` snapshotted its "pre-existing
-   * engine classes" AFTER the engine had already stamped them — so a class
-   * written here would have been recorded as the consumer's and left behind on
-   * their element forever.
-   */
-  public setDensity(density: PageDensity): void {
-    this.createdDensity = density;
-    this.setDrawingDensity(density);
-  }
   /**
    * Set page position
    *
@@ -673,11 +649,16 @@ export class Page {
   /**
    * Release anything the page owns beyond its own object graph.
    *
-   * An HTML leaf borrows a node the host owns; dispose only hides the temporary
-   * copy created for a soft turn.
+   * An HTML leaf borrows a node the host owns. Any write to it can run the page's
+   * own code, which may load other pages, and then whatever the engine was doing
+   * with this one goes on. The element may be in the newer book by then, so from
+   * here on those writes go to an element nobody sees.
    */
   public dispose(): void {
+    const { element } = this;
+    this.element = engineDiv('item');
     this.hideTemporaryCopy();
+    removeClass(element, '--shown');
   }
 }
 
@@ -700,7 +681,7 @@ function copyOf(
   const parentCopy = copyOf(parent, original, clone);
   if (parentCopy?.childElementCount !== parent.childElementCount) return undefined;
 
-  const copy = parentCopy.children[Array.from(parent.children).indexOf(source)];
+  const copy = parentCopy.children[[...parent.children].indexOf(source)];
   return copy?.localName === source.localName ? (copy as HTMLElement) : undefined;
 }
 
@@ -713,45 +694,52 @@ function copyOf(
  * the document cannot scroll: the returned function does that part, once the
  * clone is.
  */
-function copyLiveState(original: HTMLElement, clone: HTMLElement): () => void {
-  const scrolled: Array<{ copy: HTMLElement; left: number; top: number }> = [];
+function copyLiveState(original: HTMLElement, clone: HTMLElement): Array<() => void> {
+  const scrolls: Array<() => void> = [];
 
   // Every element of the page, as the turn starts: do little for each, and look
   // for the copy only when there is something to bring over.
   for (const source of [original, ...original.querySelectorAll('*')]) {
     const { scrollLeft: left, scrollTop: top } = source;
-    const isSelect = source.localName === 'select';
+    const isSelect = isHtml(source, 'select');
     if (!left && !top && !isSelect) continue;
 
-    const copy = copyOf(source, original, clone);
-    if (!copy) continue;
+    try {
+      const copy = copyOf(source, original, clone);
+      if (!copy) continue;
 
-    // A control the custom element made anew is not the one the reader set.
-    if (isSelect && copy.isEqualNode(source)) {
-      const from = source as HTMLSelectElement;
-      const to = copy as HTMLSelectElement;
-      // The index can say "nothing chosen"; `multiple` needs the options too.
-      to.selectedIndex = from.selectedIndex;
-      for (const { index } of Array.from(from.selectedOptions)) {
-        const option = to.options[index];
-        if (option) option.selected = true;
+      // A control the custom element made anew is not the one the reader set.
+      if (isSelect && copy.isEqualNode(source)) {
+        const from = source as HTMLSelectElement;
+        const to = copy as HTMLSelectElement;
+        // The index can say "nothing chosen"; `multiple` needs the options too.
+        to.selectedIndex = from.selectedIndex;
+        for (const { index } of from.selectedOptions) {
+          const option = to.options[index];
+          if (option) option.selected = true;
+        }
       }
-    }
 
-    if (left || top) {
-      // Not `smooth`, which would play the scroll during the turn. Set here, and
-      // not between two scrolls: each would then cost a layout of its own.
-      copy.style.scrollBehavior = 'auto';
-      scrolled.push({ copy, left, top });
+      if (left || top) {
+        // Not `smooth`, which would play the scroll during the turn. Set here, and
+        // not between two scrolls: each would then cost a layout of its own.
+        copy.style.scrollBehavior = 'auto';
+        scrolls.push(() => {
+          try {
+            copy.scrollLeft = left;
+            copy.scrollTop = top;
+          } catch {
+            // As below.
+          }
+        });
+      }
+    } catch {
+      // A form's fields shadow its own members (`<input name="parentElement">`).
+      // One element shown as its markup has it is better than no turn.
     }
   }
 
-  return () => {
-    for (const { copy, left, top } of scrolled) {
-      copy.scrollLeft = left;
-      copy.scrollTop = top;
-    }
-  };
+  return scrolls;
 }
 
 /** Elements whose copy would be a second player or a second document. */
@@ -773,22 +761,18 @@ const LIVE_EMBEDS = 'video,audio,iframe,embed,object';
  * Never touches the original: no `currentTime`, `pause`, or `load`.
  */
 function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElement {
-  if (original.matches(LIVE_EMBEDS)) {
-    if (isPlayer(clone)) silence(clone);
-    return stillOf(original);
-  }
+  const embeds = (root: HTMLElement): HTMLElement[] =>
+    [root, ...root.querySelectorAll<HTMLElement>('*')].filter((el) => isHtml(el, LIVE_EMBEDS));
+  const copies = embeds(clone);
 
-  const sources = original.querySelectorAll<HTMLElement>(LIVE_EMBEDS);
-  if (sources.length === 0) return clone;
-  const copies = clone.querySelectorAll<HTMLElement>(LIVE_EMBEDS);
-
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i];
+  for (const [i, source] of embeds(original).entries()) {
     const copy = copies[i];
-    if (source === undefined || copy === undefined) continue;
+    if (copy === undefined) continue;
 
-    if (isPlayer(copy)) silence(copy);
-    copy.replaceWith(stillOf(source));
+    silence(copy);
+    const still = stillOf(source);
+    if (copy === clone) return still;
+    copy.replaceWith(still);
   }
   return clone;
 }
@@ -803,17 +787,15 @@ function stillOf(source: HTMLElement): HTMLElement {
   return source.matches('video') ? frameOf(source) : standIn(source, 'div', 'data-stf-embed');
 }
 
-/** By tag, not `instanceof`: see {@link isElement}. */
-function isPlayer(element: HTMLElement): element is HTMLMediaElement {
-  return element.matches('video,audio');
-}
-
-/** Abort the load the copied `src` started, and keep the copy from playing. */
-function silence(copy: HTMLMediaElement): void {
+/**
+ * Abort the load the copied `src` of a player started, and keep it from playing.
+ * The other embeds have no `load`, and are about to be replaced anyway.
+ */
+function silence(copy: HTMLElement): void {
   copy.removeAttribute('autoplay');
   copy.removeAttribute('src');
   for (const source of Array.from(copy.querySelectorAll('source'))) source.remove();
-  copy.load();
+  (copy as Partial<HTMLMediaElement>).load?.();
 }
 
 /**

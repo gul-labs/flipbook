@@ -588,7 +588,6 @@ export class PageFlip extends EventObject {
     this.render = render;
     this.flipController = new Flip(render, this);
     pages[INHERIT_PAGE_INDEX](outgoing);
-    pages.load();
     this.pages = pages;
     // An EMPTY load is a shell, not a book. `updateFromHtml` announces when the
     // pages actually arrive — see `pendingLoad`.
@@ -599,10 +598,11 @@ export class PageFlip extends EventObject {
     // `loaded`.
     this.pendingLoad = true;
 
-    // The outgoing book last, when the new one is in place. It hands its pages
-    // back to the host, which runs their `connectedCallback`, and one of them may
-    // load other pages: that is a newer load like any other, and it wins.
+    // Loading writes classes to the pages, and the outgoing book, last, hands its
+    // own back to the host. Either runs a page's own code, which may load other
+    // pages: that is a newer load like any other, and it finds this one in place.
     this.whileMovingPages(() => {
+      pages.load();
       outgoingUi?.destroy();
       outgoingPages?.destroy();
     });
@@ -756,17 +756,15 @@ export class PageFlip extends EventObject {
 
   /**
    * Run `move`, which puts pages into the book or hands them back, with every
-   * turn refused. Moving a page runs its `connectedCallback` and
-   * `disconnectedCallback`, and a turn from there would be aimed at pages about
-   * to go, as in {@link swapPages}.
-   *
-   * One of them may load other pages. That load ends this, so turns are possible
-   * in the newer book. A first load has no book to turn, and says so.
+   * turn refused. That runs the pages' own code (`connectedCallback`,
+   * `disconnectedCallback`, `attributeChangedCallback`), and a turn from there
+   * would be aimed at pages about to go, as in {@link swapPages}. A first load has
+   * no book to turn, and says so.
    */
-  private whileMovingPages(move: () => void): void {
+  private whileMovingPages<T>(move: () => T): T {
     this.movingPages = this.pages !== null;
     try {
-      move();
+      return move();
     } finally {
       this.movingPages = false;
     }
@@ -792,10 +790,7 @@ export class PageFlip extends EventObject {
     // Before `new UI(...)`, for the same reason: a load that a `read` listener
     // has superseded must not have moved the caller's nodes.
     this.swapPages((generation) => {
-      let ui!: UI;
-      this.whileMovingPages(() => {
-        ui = new UI(this.block, this, this.setting, items);
-      });
+      const ui = this.whileMovingPages(() => new UI(this.block, this, this.setting, items));
       const render = new Render(this, this.setting, ui.getDistElement());
       const pages = new HTMLPageCollection(this, render, ui.getDistElement(), items);
       this[ATTACH_MODE](ui, render, pages, generation);
@@ -824,15 +819,6 @@ export class PageFlip extends EventObject {
     // the destroyed collection, and the next pointer move went on folding pages
     // that were no longer in the book.
     this.swapPages((generation) => {
-      // The pages first, while the outgoing collection is still whole. Adopting
-      // a page runs its `connectedCallback`, which may load other pages or
-      // destroy the engine. Then this update is over, and the newer load has
-      // found the book, and the page the reader is on, as they were.
-      this.whileMovingPages(() => {
-        ui.updateItems(items);
-      });
-      if (this.superseded(generation)) return;
-
       // PF3: `resolvedPageIndex`, not `getCurrentPageIndex()`.
       // `PageCollection.destroy()` empties the page array but leaves
       // `currentPageIndex` where it was, so a `clear()` — which announces page 0
@@ -848,33 +834,45 @@ export class PageFlip extends EventObject {
       // the seed suppressed the `flip` for that real, visible move.
       const wasEmpty = previous.getPageCount() === 0;
 
-      previous.destroy();
-
       const pages = new HTMLPageCollection(this, render, ui.getDistElement(), items);
-      this.pages = pages;
 
-      // NF2. ADOPT (above) BEFORE LOADING, and the order is the whole fix.
-      //
-      // `UI.adopt` snapshots which engine classes a leaf ALREADY carried, so
-      // that `destroy()` hands back a node the consumer authored rather than
-      // stripping a `--hard` they wrote themselves. `pages.load()` constructs the
-      // `Page`s, and their constructor stamps `stf__item` and `--soft` /
-      // `--hard` onto each element — so running it first meant `adopt` recorded
-      // the engine's OWN classes as pre-existing, and release then refused to
-      // remove them.
-      //
-      // Measured: a fresh element handed to `updateFromHtml` still read
-      // `class="my-page stf__item --soft"` after `destroy()`, where a leaf present
-      // at the initial load cleans to `class=""`. That is U1 again, on the one
-      // path the React binding uses for EVERY page it adds — so a book that grows
-      // a page leaks engine classes onto the consumer's node for the life of the
-      // document.
-      //
-      // Safe to reorder: `load()` reads only `dataset.density` off each element
-      // and stamps classes onto it. It never inspects the node's parent, and the
-      // collection was handed `ui.getDistElement()` at construction above, which
-      // exists either way.
-      pages.load();
+      this.whileMovingPages(() => {
+        // The outgoing collection stays, whole, until the new one is. Moving a
+        // page, or writing to it, may load other pages or destroy the engine. Then
+        // this update is over, and the newer load has found the book, and the page
+        // the reader is on, as they were.
+        ui.updateItems(items);
+        if (this.superseded(generation)) return;
+
+        // NF2. ADOPT BEFORE LOADING, and the order is the whole fix.
+        //
+        // `UI.adopt` snapshots which engine classes a leaf ALREADY carried, so
+        // that `destroy()` hands back a node the consumer authored rather than
+        // stripping a `--hard` they wrote themselves. `pages.load()` constructs the
+        // `Page`s, and their constructor stamps `stf__item` and `--soft` /
+        // `--hard` onto each element — so running it first meant `adopt` recorded
+        // the engine's OWN classes as pre-existing, and release then refused to
+        // remove them.
+        //
+        // Measured: a fresh element handed to `updateFromHtml` still read
+        // `class="my-page stf__item --soft"` after `destroy()`, where a leaf present
+        // at the initial load cleans to `class=""`. That is U1 again, on the one
+        // path the React binding uses for EVERY page it adds — so a book that grows
+        // a page leaks engine classes onto the consumer's node for the life of the
+        // document.
+        //
+        // Safe to reorder: `load()` reads only `dataset.density` off each element
+        // and stamps classes onto it. It never inspects the node's parent, and the
+        // collection was handed `ui.getDistElement()` at construction above, which
+        // exists either way.
+        pages.load();
+        if (this.superseded(generation)) return;
+
+        this.pages = pages;
+        pages[INHERIT_PAGE_INDEX](current);
+        previous.destroy();
+      });
+      if (this.superseded(generation)) return;
       render.reload();
 
       // Same clamp-then-report-resolved contract as `replacePages`. `show()`
@@ -911,7 +909,6 @@ export class PageFlip extends EventObject {
         render.releasePages();
       } else {
         if (openingFresh) pages[SEED_OPENING_INDEX](target);
-        else pages[INHERIT_PAGE_INDEX](current);
 
         pages.show(target);
 
@@ -1114,13 +1111,15 @@ export class PageFlip extends EventObject {
     // errors; here ordering achieves it without touching the synchronous
     // contract, which is the better trade for a method the engine survives.
     pages.destroy();
+    // Removing a fold copy, and handing a page back below, run a page's own code.
+    // If that loads other pages, they are what the book shows.
+    if (this.superseded(generation)) return;
     // Emptying the collection is not enough: the renderer holds its own
     // left/right/flipping/bottom references, so the rAF loop went on painting
     // the pages that had just been discarded.
     render.releasePages();
     this.resetUserGesture();
-    ui.clear(generation);
-    // A page loaded others as it was handed back.
+    ui.clear();
     if (this.superseded(generation)) return;
 
     this.flipController?.abandon();
@@ -1190,8 +1189,9 @@ export class PageFlip extends EventObject {
 
     const errors: unknown[] = [];
     const step = (run: () => void, barrier: boolean): boolean => {
-      // One barrier can open while another load is still moving its pages.
-      const before = this.barrierRefused;
+      // A page can load others while an older load is still moving pages. That one
+      // ends with turns allowed, and they are refused again when the older goes on.
+      const { barrierRefused, movingPages } = this;
       this.barrierRefused = false;
       this.turnBarrier = barrier;
       try {
@@ -1201,7 +1201,8 @@ export class PageFlip extends EventObject {
       }
       const refused = this.barrierRefused;
       this.turnBarrier = false;
-      this.barrierRefused = before;
+      this.barrierRefused = barrierRefused;
+      this.movingPages = movingPages;
       return refused;
     };
 
@@ -1629,14 +1630,17 @@ export class PageFlip extends EventObject {
    * was actually in flight.
    */
   private abandonInFlightTurn(): boolean {
-    if (this.destroyed || this.render === null || this.flipController === null) {
+    // Held on to: cancelling can run a page's own code, and that may load another
+    // book, whose turn is not the one to abandon.
+    const { flipController } = this;
+    if (this.destroyed || this.render === null || flipController === null) {
       return false;
     }
 
     const hadWork =
-      this.flipController.getCalculation() !== null ||
+      flipController.getCalculation() !== null ||
       this.render.isAnimating() ||
-      this.flipController.getState() !== FlippingState.READ ||
+      flipController.getState() !== FlippingState.READ ||
       this.isUserTouch;
 
     if (!hadWork) return false;
@@ -1646,7 +1650,7 @@ export class PageFlip extends EventObject {
     // may start a new pointerdown. Resetting afterwards wiped that gesture
     // (`activePointerId` went null) so the next move never entered USER_FOLD.
     this.resetUserGesture();
-    this.flipController.abandon();
+    flipController.abandon();
     return true;
   }
 

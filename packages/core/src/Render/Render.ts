@@ -1175,9 +1175,10 @@ export class Render {
     // `show()`, and `UI.cancelGesture`'s repaint.
     this.requestFrame();
 
-    if (page !== null) page.setOrientation(PageOrientation.RIGHT);
-
+    // Stored first, here and below: the class it writes can run the page's own
+    // code, and pages that code loads are not to be replaced by this one.
     this.rightPage = page;
+    page?.setOrientation(PageOrientation.RIGHT);
   }
 
   /**
@@ -1187,9 +1188,8 @@ export class Render {
   public setLeftPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null) page.setOrientation(PageOrientation.LEFT);
-
     this.leftPage = page;
+    page?.setOrientation(PageOrientation.LEFT);
   }
 
   /**
@@ -1199,12 +1199,10 @@ export class Render {
   public setBottomPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null)
-      page.setOrientation(
-        this.direction === FlipDirection.BACK ? PageOrientation.LEFT : PageOrientation.RIGHT,
-      );
-
     this.bottomPage = page;
+    page?.setOrientation(
+      this.direction === FlipDirection.BACK ? PageOrientation.LEFT : PageOrientation.RIGHT,
+    );
   }
 
   /**
@@ -1215,14 +1213,12 @@ export class Render {
   public setFlippingPage(page: Page | null): void {
     this.requestFrame();
 
-    if (page !== null)
-      page.setOrientation(
-        this.direction === FlipDirection.FORWARD && this.orientation !== Orientation.PORTRAIT
-          ? PageOrientation.LEFT
-          : PageOrientation.RIGHT,
-      );
-
     this.flippingPage = page;
+    page?.setOrientation(
+      this.direction === FlipDirection.FORWARD && this.orientation !== Orientation.PORTRAIT
+        ? PageOrientation.LEFT
+        : PageOrientation.RIGHT,
+    );
   }
 
   /**
@@ -1514,13 +1510,11 @@ export class Render {
   private drawStaticPage(page: Page | null, side: PageOrientation, leavesOn: FlipDirection): void {
     if (page === null) return;
 
-    if (
-      this.direction === leavesOn &&
-      this.flippingPage?.getDrawingDensity() === PageDensity.HARD
-    ) {
+    const { flippingPage } = this;
+    if (this.direction === leavesOn && flippingPage?.getDrawingDensity() === PageDensity.HARD) {
       setZIndexIfChanged(page.getElement(), String(this.getSettings().startZIndex + 5));
 
-      page.setHardDrawingAngle(180 + this.flippingPage.getHardAngle());
+      page.setHardDrawingAngle(180 + flippingPage.getHardAngle());
       page.draw(PageDensity.HARD);
     } else {
       page.simpleDraw(side);

@@ -48,8 +48,12 @@ See also [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
 When `updateFromHtml` gets pages that are already in the book in another order,
 Safari (WebKit 27.2) keeps them in their old DOM order. The book shows and turns
 the new order, and every control works, but Tab and screen readers meet two pages
-of one spread in the old one. Pages that are new to the book are always put in
-their place.
+of one spread in the old one.
+
+An update that also adds pages is affected as a whole. A new page goes in behind
+the page before it, and where that one was left behind, so is the new page:
+`[A, B, C]` updated to `[C, B, New, A]` reads `A, B, New, C`. An update that only
+adds or removes pages reads correctly.
 
 **Why:** WebKit has no `Element.moveBefore`. Any other way of moving a page
 reloads its iframes and drops its focus and scroll offsets. Browsers that have the
@@ -97,6 +101,16 @@ unsupported. With `respectInteractiveContent`, `video[controls]`,
 `<video>` without controls still swipes. `read` fires after the clone is
 removed, on a completed turn and on `cancelTurn()`. Full contract:
 [LIVE-PAGE-FACES.md](./LIVE-PAGE-FACES.md).
+
+### A `<select>` that a custom element rebuilds, in the portrait fold
+
+The copy that folds in portrait gets the choice the reader made in each
+`<select>`. If a custom element builds its `<select>` again whenever it is created,
+the copy holds a new one. It is left alone if its markup differs, but one with
+identical markup in the same place gets the reader's choice too, for the length of
+the turn. The page itself is not affected.
+
+**Why:** nothing tells the two apart from outside.
 
 ### CSS animations restart in the portrait fold
 

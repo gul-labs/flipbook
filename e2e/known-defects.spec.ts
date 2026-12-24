@@ -429,3 +429,70 @@ test('FB-D9: the newest load wins when a page starts one, with the same pages', 
     leaves: ['p0', 'loader', 'p1', 'p2', 'p3'],
   });
 });
+
+test('FB-D9: a load from the class callback of a page being loaded wins', async ({ page }) => {
+  await mountBook(page, { pages: ['a', 'b', 'c', 'd'], options: { flippingTime: 100 } });
+  const result = await page.evaluate(() => {
+    const { flipbook } = window as unknown as Fixture;
+    const make = (tag: string, count: number, prefix: string) =>
+      Array.from({ length: count }, (_, i) => {
+        const el = document.createElement(tag);
+        el.id = `${prefix}${i}`;
+        return el;
+      });
+    const six = make('div', 6, 'six');
+    let asked = false;
+    customElements.define(
+      'asks-on-class',
+      class extends HTMLElement {
+        static observedAttributes = ['class'];
+        attributeChangedCallback(): void {
+          if (asked) return;
+          asked = true;
+          flipbook.updateFromHtml(six);
+        }
+      },
+    );
+    flipbook.loadFromHTML([...make('asks-on-class', 1, 'old'), ...make('div', 2, 'late')]);
+    return { asked, count: flipbook.getPageCount(), turned: flipbook.flipNext() };
+  });
+  expect(result).toEqual({ asked: true, count: 6, turned: true });
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as Fixture).flipbook.getCurrentPageIndex()))
+    .toBeGreaterThan(0);
+  expect(await order(page)).toEqual(['six0', 'six1', 'six2', 'six3', 'six4', 'six5']);
+});
+
+test('FB-D6: no page content stops a portrait turn', async ({ page }) => {
+  const names = ['matches', 'namespaceURI', 'scrollTop', 'scrollLeft', 'style', 'parentElement'];
+  // A form's fields shadow the form's own members.
+  const forms = names.map(
+    (name) => `<form class="s"><input name="${name}"><select></select><p></p></form>`,
+  );
+  const foreign = ['select', 'video', 'audio'].map((tag) => `<${tag}></${tag}>`).join('');
+  await mountBook(page, {
+    pages: [`<div id="foreign"></div>${forms.join('')}<select><option>a<option>b</select>`, 'b'],
+    options: { flippingTime: 4000 },
+  });
+  await page.addStyleTag({ content: '.s{height:30px;overflow:auto}.s p{height:900px}' });
+  const result = await page.evaluate((html) => {
+    // Parsed as XML: the HTML parser would take some of these out of the SVG.
+    for (const ns of ['http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML']) {
+      const root = new DOMParser().parseFromString(`<x xmlns="${ns}">${html}</x>`, 'text/xml');
+      document.getElementById('foreign')?.append(document.importNode(root.documentElement, true));
+    }
+    for (const form of document.querySelectorAll('.s')) {
+      Element.prototype.scrollTo.call(form, 0, 20);
+    }
+    const choice = document.querySelector('#p0 > select') as HTMLSelectElement;
+    choice.selectedIndex = 1;
+    const turned = (window as unknown as Fixture).flipbook.flipNext();
+    const copy = document.querySelector('[data-stf-clone]') as HTMLElement;
+    return {
+      turned,
+      foreign: copy.querySelectorAll('x > *').length,
+      choice: copy.querySelector<HTMLSelectElement>(':scope > select')?.selectedIndex,
+    };
+  }, foreign);
+  expect(result).toEqual({ turned: true, foreign: 6, choice: 1 });
+});

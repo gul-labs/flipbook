@@ -1,0 +1,520 @@
+/* This Source Code Form is subject to the terms of the Mozilla Public
+ * License, v. 2.0. If a copy of the MPL was not distributed with this
+ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
+
+/**
+ * Every write the engine makes to a page can run the page's own code: moving it
+ * runs `connectedCallback` / `disconnectedCallback`, a class or a style runs
+ * `attributeChangedCallback`, and cloning it for the fold makes a second element
+ * with all three. Each operation is run once to record those callbacks, then
+ * again for each of them with a request made from inside it. Whatever the
+ * request, the book has to end up being the one that was asked for last.
+ */
+// @vitest-environment jsdom
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { PageFlip } from '@gullabs/flipbook-core';
+
+type Callback = (label: string) => void;
+let onCallback: Callback | null = null;
+
+beforeAll(() => {
+  customElements.define(
+    'live-page',
+    class extends HTMLElement {
+      static observedAttributes = ['class', 'style'];
+      private say(what: string): void {
+        const clone = this.hasAttribute('data-stf-clone') ? '(copy)' : '';
+        onCallback?.(`${this.dataset['name'] ?? '?'}${clone} ${what}`);
+      }
+      connectedCallback(): void {
+        this.say('connected');
+      }
+      disconnectedCallback(): void {
+        this.say('disconnected');
+      }
+      adoptedCallback(): void {
+        this.say('adopted');
+      }
+      attributeChangedCallback(name: string): void {
+        this.say(name);
+      }
+    },
+  );
+});
+
+let frames: Array<(time: number) => void> = [];
+let now = 0;
+
+/** Run animation frames until the book is at rest. */
+const settle = (limit = 200): void => {
+  for (let i = 0; frames.length > 0 && i < limit; i++) {
+    const due = frames;
+    frames = [];
+    now += 16;
+    for (const frame of due) frame(now);
+  }
+};
+
+const live = (prefix: string, count: number): HTMLElement[] =>
+  Array.from({ length: count }, (_, i) => {
+    const page = document.createElement('live-page');
+    page.dataset['name'] = `${prefix}${i}`;
+    return page;
+  });
+
+const plain = (count: number): HTMLElement[] =>
+  Array.from({ length: count }, (_, i) => {
+    const page = document.createElement('div');
+    page.dataset['name'] = `new${i}`;
+    return page;
+  });
+
+const elsewhere = document.implementation.createHTMLDocument('');
+
+interface Stage {
+  host: HTMLElement;
+  book: PageFlip;
+  pages: HTMLElement[];
+  /** Pages that belong to another document. */
+  foreign: HTMLElement[];
+  /** Where a turn that was accepted has to end. */
+  lands: number | null;
+}
+
+function stage(hardCovers: boolean, usePortrait: boolean, load: boolean): Stage {
+  const host = document.createElement('div');
+  document.body.replaceChildren(host);
+  const book = new PageFlip(host, {
+    width: 200,
+    height: 300,
+    sizing: 'fixed',
+    flippingTime: 64,
+    respectReducedMotion: false,
+    hardCovers,
+    usePortrait,
+  });
+  const pages = live('old', 6);
+  host.append(...pages);
+  if (load) {
+    book.loadFromHTML(pages);
+    book.turnToPage(2);
+    settle();
+  }
+  return { host, book, pages, foreign: [], lands: null };
+}
+
+/** The bottom corners. The host has no size in jsdom, so x = 0 is the middle of the book. */
+const corner = (book: PageFlip, side: 'left' | 'right') => ({
+  x: (book.getOrientation() === 'portrait' ? 98 : 198) * (side === 'right' ? 1 : -1),
+  y: 148,
+});
+
+/** A fold by hand, from one side, let go past the middle. */
+const drag = ({ book }: Stage, side: 'left' | 'right'): void => {
+  const to = { x: side === 'right' ? -150 : 150, y: 120 };
+  book.startUserTouch(corner(book, side));
+  for (const x of [to.x / 2, to.x]) book.userMove({ x, y: to.y }, true);
+  settle(2);
+  book.userStop(to);
+};
+
+/** What the engine is doing when a page's callback runs. */
+const operations: Record<
+  string,
+  { load?: false; prepare?: (s: Stage) => void; run: (s: Stage) => void }
+> = {
+  'first load': { load: false, run: ({ book, pages }) => (book.loadFromHTML(pages), settle()) },
+  'load of other pages': { run: ({ book }) => (book.loadFromHTML(live('other', 3)), settle()) },
+  'load of pages from another document': {
+    prepare: (s) => {
+      s.foreign = live('other', 3);
+      for (const page of s.foreign) elsewhere.adoptNode(page);
+    },
+    run: ({ book, foreign }) => (book.loadFromHTML(foreign), settle()),
+  },
+  'load of the same pages': { run: ({ book, pages }) => (book.loadFromHTML(pages), settle()) },
+  'update that adds, drops and moves': {
+    run: ({ book, pages: [a, b, c, , e, f] }) => (
+      book.updateFromHtml([a, c, b, ...live('other', 1), f, e] as HTMLElement[]),
+      settle()
+    ),
+  },
+  clear: { run: ({ book }) => (book.clear(), settle()) },
+  destroy: { run: ({ book }) => (book.destroy(), settle()) },
+  'turn forward': { run: ({ book }) => (book.flipNext(), settle()) },
+  'turn back': { run: ({ book }) => (book.flipPrev(), settle()) },
+  'drag forward': { run: (s) => (drag(s, 'right'), settle()) },
+  'drag back': { run: (s) => (drag(s, 'left'), settle()) },
+  'corner peel': {
+    run: ({ book }) => (book.userMove(corner(book, 'right'), false), settle()),
+  },
+  jump: { run: ({ book }) => (book.turnToPage(4), settle()) },
+};
+for (const name of [
+  'load of other pages',
+  'update that adds, drops and moves',
+  'clear',
+  'destroy',
+]) {
+  const { run } = operations[name] as (typeof operations)[string];
+  operations[`${name}, during a turn`] = {
+    prepare: ({ book }) => {
+      book.flipNext();
+      settle(2);
+    },
+    run,
+  };
+}
+
+/** What the page asks for, and the pages the book then has to have. */
+const requests: Record<string, (s: Stage) => HTMLElement[] | 'gone' | null> = {
+  load: ({ book }) => {
+    const pages = plain(4);
+    book.loadFromHTML(pages);
+    return pages;
+  },
+  update: ({ book }) => {
+    const pages = plain(4);
+    book.updateFromHtml(pages);
+    return pages;
+  },
+  'update that keeps pages': ({ book, pages }) => {
+    const kept = pages.slice(1, 4);
+    book.updateFromHtml(kept);
+    return kept;
+  },
+  clear: ({ book }) => {
+    book.clear();
+    return [];
+  },
+  destroy: ({ book }) => {
+    book.destroy();
+    return 'gone';
+  },
+  turn: ({ book }) => {
+    book.flipNext();
+    return null;
+  },
+  'load and turn': (s) => {
+    const pages = plain(5);
+    s.book.loadFromHTML(pages);
+    if (s.book.flipNext()) s.lands = 1;
+    return pages;
+  },
+};
+
+const engineClass = /stf__item|--(soft|hard|left|right|simple|shown)/;
+
+/** Everything wrong with the book after `asked` was the last request. */
+function faults(
+  { host, book, pages, lands }: Stage,
+  asked: HTMLElement[] | 'gone' | null,
+): string[] {
+  const wrong: string[] = [];
+  const blocks = host.querySelectorAll('.stf__block');
+  // Nothing asked after `destroy()` brings a book back.
+  const gone = book.isDestroyed();
+  if (asked === 'gone' && !gone) wrong.push('not destroyed');
+  if (blocks.length !== (gone ? 0 : 1)) wrong.push(`${blocks.length} blocks`);
+  const inBlock = gone ? [] : (Array.from(book.getBlockElement().children) as HTMLElement[]);
+  const leaves = inBlock.filter((el) => el.dataset['name'] && !el.hasAttribute('data-stf-clone'));
+  if (leaves.length !== book.getPageCount()) {
+    wrong.push(`${book.getPageCount()} pages, ${leaves.length} in the block`);
+  }
+  if (Array.isArray(asked) && !gone) {
+    const names = (list: Element[]) => list.map((el) => (el as HTMLElement).dataset['name']).join();
+    if (names(leaves) !== names(asked)) wrong.push(`has ${names(leaves)}, not ${names(asked)}`);
+  }
+  if (inBlock.some((el) => el.hasAttribute('data-stf-clone'))) wrong.push('fold copy left');
+  for (const page of pages) {
+    if (!leaves.includes(page) && (engineClass.test(page.className) || page.style.length > 0)) {
+      wrong.push('released page still dressed');
+      break;
+    }
+  }
+  if (gone) return wrong;
+
+  settle();
+  const visible = book.getVisiblePages().map((i) => book.getPageElement(i));
+  const shownAtRest = leaves.filter((el) => el.classList.contains('--shown'));
+  if (shownAtRest.length !== visible.length || shownAtRest.some((el) => !visible.includes(el))) {
+    wrong.push('other pages shown than it says');
+  }
+  if (inBlock.some((el) => /shadow/i.test(el.className) && el.style.display === 'block')) {
+    wrong.push('shadow left');
+  }
+  if (lands !== null && book.getCurrentPageIndex() !== lands) {
+    wrong.push(`on page ${book.getCurrentPageIndex()}, not ${lands}`);
+  }
+
+  if (book.getState() !== 'read') wrong.push(`state ${book.getState()}`);
+  if (book.getPageCount() > 2) {
+    book.turnToPage(0);
+    settle();
+    const shown = leaves.filter((el) => el.classList.contains('--shown'));
+    if (!shown.includes(leaves[0] as HTMLElement)) wrong.push('first page not shown');
+    if (shown.length > 2) wrong.push(`${shown.length} pages shown`);
+    if (!book.flipNext()) wrong.push('does not turn');
+    settle();
+    if (book.getCurrentPageIndex() < 1) wrong.push('turn did not land');
+  }
+  return wrong;
+}
+
+beforeEach(() => {
+  frames = [];
+  now = 0;
+  vi.stubGlobal('requestAnimationFrame', (run: (time: number) => void) => frames.push(run));
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frames = [];
+  });
+});
+
+afterEach(() => {
+  onCallback = null;
+  vi.unstubAllGlobals();
+  document.body.replaceChildren();
+});
+
+/** One cell: `request` made from callback number `at` of `operation`. */
+function cell(
+  operation: (typeof operations)[string],
+  request: ((s: Stage) => HTMLElement[] | 'gone' | null) | null,
+  at: number,
+  layout: readonly [boolean, boolean],
+): { labels: string[]; wrong: string[] } {
+  frames = [];
+  const s = stage(...layout, operation.load !== false);
+  operation.prepare?.(s);
+  const labels: string[] = [];
+  const wrong: string[] = [];
+  let asked: HTMLElement[] | 'gone' | null = null;
+  const onError = (event: ErrorEvent): void => {
+    event.preventDefault();
+    wrong.push(`uncaught ${(event.error as Error | null)?.message ?? event.message}`);
+  };
+  window.addEventListener('error', onError);
+  onCallback = (label) => {
+    labels.push(label);
+    if (labels.length - 1 !== at || !request) return;
+    onCallback = null;
+    try {
+      asked = request(s);
+    } catch (error: unknown) {
+      // There is no book to ask before the first load is in place, or after the end.
+      const { code } = error as { code?: string };
+      if (code !== 'NOT_LOADED' && code !== 'DESTROYED') wrong.push(`asked: ${String(error)}`);
+    }
+  };
+  try {
+    operation.run(s);
+    onCallback = null;
+    if (request) wrong.push(...faults(s, asked));
+  } catch (error: unknown) {
+    wrong.push(`threw ${String(error)}`);
+  } finally {
+    onCallback = null;
+    window.removeEventListener('error', onError);
+    try {
+      s.book.destroy();
+    } catch {
+      /* reported above */
+    }
+  }
+  return { labels, wrong };
+}
+
+const layouts = {
+  'soft, portrait': [false, true],
+  'hard covers, landscape': [true, false],
+} as const;
+
+describe.each(Object.entries(layouts))("a request from a page's own callback: %s", (_, layout) => {
+  test.each(Object.entries(operations))(
+    '%s',
+    (_name, operation) => {
+      const { labels } = cell(operation, null, -1, layout);
+      // An operation that runs no callback would pass without testing anything.
+      expect(labels.length).toBeGreaterThan(0);
+
+      const failed: string[] = [];
+      labels.forEach((label, at) => {
+        for (const [name, request] of Object.entries(requests)) {
+          const { wrong } = cell(operation, request, at, layout);
+          if (wrong.length > 0) failed.push(`${name} from ${label} (${at}): ${wrong.join('; ')}`);
+        }
+      });
+      expect(failed).toEqual([]);
+    },
+    60_000,
+  );
+});
+
+test('the matrix covers every kind of callback a page can have', () => {
+  const kinds = new Set<string>();
+  for (const layout of Object.values(layouts)) {
+    for (const operation of Object.values(operations)) {
+      for (const label of cell(operation, null, -1, layout).labels) {
+        kinds.add(label.replace(/^[a-z]+\d/, ''));
+      }
+    }
+  }
+  expect([...kinds].sort()).toEqual([
+    ' adopted',
+    ' class',
+    ' connected',
+    ' disconnected',
+    ' style',
+    '(copy) class',
+    '(copy) connected',
+    '(copy) disconnected',
+    '(copy) style',
+  ]);
+});
+
+/** Runs `request` from the first callback whose label is `from`. */
+const once = (from: string, request: () => void): void => {
+  onCallback = (label) => {
+    if (label !== from) return;
+    onCallback = null;
+    request();
+  };
+};
+const { 'soft, portrait': portrait, 'hard covers, landscape': landscape } = layouts;
+
+test('an update from the class callback of a page being loaded keeps its six pages', () => {
+  const s = stage(...portrait, true);
+  const six = plain(6);
+  once('other0 class', () => s.book.updateFromHtml(six));
+  s.book.loadFromHTML(live('other', 3));
+  expect(faults(s, six)).toEqual([]);
+});
+
+test('an update from the fold copy that clear() removes keeps all the pages it reuses', () => {
+  const s = stage(...portrait, true);
+  const kept = s.pages.slice(0, 3);
+  expect(s.book.flipNext()).toBe(true);
+  settle(2);
+  const asked = vi.fn(() => s.book.updateFromHtml(kept));
+  once('old2(copy) disconnected', asked);
+  s.book.clear();
+  expect(asked).toHaveBeenCalledTimes(1);
+  expect(faults(s, kept)).toEqual([]);
+});
+
+test('a page handed back after another one loaded a newer book cannot turn that book', () => {
+  const s = stage(...portrait, true);
+  const newer = plain(4);
+  const rejected: string[] = [];
+  let turned: boolean | undefined;
+  let landed: boolean | undefined;
+  s.book.on('turnRejected', (e) => rejected.push(e.data.reason));
+  s.book.once('loaded', () => {
+    // The newer book is whole here, and its own listeners may turn it.
+    landed = s.book.turnToNextPage();
+  });
+  // The last page goes back first.
+  once('old5 connected', () => {
+    once('old4 connected', () => {
+      turned = s.book.flipNext();
+    });
+    s.book.loadFromHTML(newer);
+  });
+  s.book.loadFromHTML(live('other', 3));
+  expect(landed).toBe(true);
+  expect(turned).toBe(false);
+  expect(rejected).toEqual(['superseded']);
+  expect(s.book.getCurrentPageIndex()).toBe(1);
+  expect(faults(s, newer)).toEqual([]);
+});
+
+test('a page an update replaces half way is not given the class of a cover', () => {
+  const s = stage(...landscape, true);
+  const { pages } = s;
+  const next = [...live('other', 1), pages[1], pages[5]] as HTMLElement[];
+  const newer = plain(4);
+  once('other0 class', () => s.book.updateFromHtml(newer));
+  s.book.updateFromHtml(next);
+  expect(pages.map((page) => page.className)).toEqual(pages.map(() => ''));
+  expect(faults(s, newer)).toEqual([]);
+});
+
+test('an update leaves alone what a page did to its own style before loading others', () => {
+  const s = stage(...portrait, true);
+  const [first, second] = s.pages as [HTMLElement, HTMLElement];
+  once('old0 class', () => {
+    first.style.color = 'red';
+    s.book.updateFromHtml([first, second]);
+  });
+  s.book.updateFromHtml(plain(3));
+  expect(first.style.color).toBe('red');
+  expect(faults(s, [first, second])).toEqual([]);
+});
+
+test('an update that destroys the engine binds no more listeners', () => {
+  const s = stage(...portrait, true);
+  const bound = vi.spyOn(EventTarget.prototype, 'addEventListener');
+  once('other0 connected', () => {
+    s.book.destroy();
+    bound.mockClear();
+  });
+  s.book.updateFromHtml(live('other', 3));
+  expect(s.book.isDestroyed()).toBe(true);
+  expect(bound).not.toHaveBeenCalled();
+  bound.mockRestore();
+});
+
+test('a turn from the fold copy of another one keeps its own copy', () => {
+  const s = stage(...portrait, true);
+  let inner: boolean | undefined;
+  once('old2(copy) class', () => {
+    inner = s.book.flipNext();
+  });
+  const outer = s.book.flipNext();
+  expect([inner, outer]).toEqual([true, false]);
+  settle(2);
+  expect(s.host.querySelectorAll('[data-stf-clone]')).toHaveLength(1);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(3);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('a turn from the class a page gets beside a cover replaces the one that gave it', () => {
+  const s = stage(...landscape, true);
+  let inner: boolean | undefined;
+  once('old1 class', () => {
+    inner = s.book.flipNext();
+  });
+  const outer = s.book.flipPrev();
+  expect([inner, outer]).toEqual([true, false]);
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(3);
+  expect(faults(s, null)).toEqual([]);
+});
+
+test('a turn in the book that a page handed back by clear() loads goes on', () => {
+  const s = stage(...portrait, true);
+  const newer = plain(4);
+  once('old0 connected', () => {
+    s.book.loadFromHTML(newer);
+    expect(s.book.flipNext()).toBe(true);
+  });
+  s.book.clear();
+  expect(s.book.getState()).toBe('flipping');
+  settle();
+  expect(s.book.getCurrentPageIndex()).toBe(1);
+  expect(faults(s, newer)).toEqual([]);
+});
+
+test('a page that asks while clear() is at work finds the book empty', () => {
+  const s = stage(...portrait, true);
+  s.book.flipNext();
+  settle(2);
+  const seen: unknown[] = [];
+  once('old2(copy) disconnected', () => {
+    seen.push(s.book.getPageCount(), s.book.canTurn('next'), s.book.flipNext());
+  });
+  s.book.clear();
+  expect(seen).toEqual([0, false, false]);
+  expect(faults(s, [])).toEqual([]);
+});

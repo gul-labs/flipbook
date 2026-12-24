@@ -8,13 +8,13 @@ All notable changes to this monorepo will be documented in this file.
 
 - **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
 - **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
-- **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, pages could go missing or old ones stay beside new ones. The newest load now wins, also when the page is handed back to your markup by the load that replaces it. A turn such a page requests while `loadFromHTML` or `updateFromHtml` replaces a book is refused and reported once as `superseded`; before, one requested during `loadFromHTML` could start and be dropped.
+- **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, or when the engine changed its class or style, pages could go missing or old ones stay beside new ones. The newest request now wins, whichever callback of the page makes it, also when the page is handed back to your markup or is the moving copy of a portrait turn. A turn such a page requests while `loadFromHTML` or `updateFromHtml` replaces a book is refused and reported once as `superseded`; before, one requested during `loadFromHTML` could start and be dropped.
 - **`updateSettings` with `undefined`** for `hardCovers`, `initialPage` or `injectStyles` reset the setting for the next `updateFromHtml`. It now changes nothing.
 - **Event data is yours.** Changing `e.data` in one listener changed what the next one received. Each listener now gets its own copy.
 - **Mouse on a corner, finger elsewhere.** A touch drag folded the page the mouse was resting on. It now folds the page you touch.
-- **Portrait turns** showed scrolled content back at the top, and a `<select>` at its first choice, while the page moved. Both now look as they do on the page, in every browser. CSS animations still start again in the moving copy.
+- **Portrait turns** showed scrolled content back at the top, and a `<select>` at its first choice, while the page moved. Both now look as they do on the page, in every browser. What cannot be copied is left as your markup has it; it never stops the turn. CSS animations still start again in the moving copy.
 - **Fast drags** that crossed the middle of the book before the browser reported a move folded the page on the other side. A drag now folds the page it was pressed on.
-- **Tab and screen-reader order** follows the page order after `updateFromHtml`. In every browser, pages new to the book are put in their place. Pages that were in the book already and change places are moved in browsers with `moveBefore` (Chromium), without reloading iframes or losing focus. Safari does not have it: there the book shows and turns the new order, but Tab and screen readers keep the old one for those pages.
+- **Tab and screen-reader order** follows the page order after `updateFromHtml`. Pages new to the book are put in their place in every browser. Pages that were in the book already and change places are moved in browsers with `moveBefore` (Chromium), without reloading iframes or losing focus. Safari does not have it: after an update that changes the order of such pages, the book shows and turns the new order, but Tab and screen readers do not follow it, and pages added by the same update can be out of place for them too.
 - **Books in a shadow root or an iframe** get their styles without extra setup, and buttons, links and video in a book in an iframe work as in any other book.
 
 ### Fixed — React binding
@@ -26,7 +26,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **69.77 kB raw / 17.88 kB brotli / 20.11 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 2.2 kB raw and 0.72 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
+- The HTML engine is **69.61 kB raw / 17.96 kB brotli / 20.19 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 2.1 kB raw and 0.80 kB brotli; the largest are the fold copy's scroll and `<select>` state and the page order. Ceilings are now **70 / 18 / 20.2 kB**, approved by the owner.
 
 ## 3.2.3
 
