@@ -269,10 +269,14 @@ test('a page inserted before the current one: playback follows the pages, not th
     book.updateFromHtml([added, ...document.querySelectorAll<HTMLElement>('.page')]);
   });
 
-  await page.waitForFunction(() => {
-    const { clip, loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
-    return clip.paused && !loop.paused;
-  });
+  // Polled from here, not once per animation frame in the page: on a busy
+  // runner WebKit can go long without one. A failure names both players.
+  const paused = (): Promise<{ clip: boolean; loop: boolean }> =>
+    page.evaluate(() => {
+      const { clip, loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+      return { clip: clip.paused, loop: loop.paused };
+    });
+  await expect.poll(paused, { timeout: 10_000 }).toEqual({ clip: true, loop: false });
 });
 
 test('the current page is taken out of the book: its sound stops', async ({ page }) => {
