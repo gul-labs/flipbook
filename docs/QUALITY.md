@@ -59,9 +59,9 @@ rejected: they are small conditionals threaded through `Flip` / `UI` /
 
 `pnpm compare:release` plays the same scripted sessions on the engine of the
 last release and on the one in `packages/core/src`, and compares a full log
-after every step: class, inline style, attributes, content, order and parent of
-every page and of the engine's own elements, plus events, return values and
-what the public queries answer. The release comes from its git tag; nothing is
+after every step: class, inline style, attributes with their values, order and
+parent of every page and of the engine's own elements, the content of pages and
+of their copies, plus events, return values and what the public queries answer. The release comes from its git tag; nothing is
 downloaded.
 
 There are 5,312 sessions: 83 scripts (turns, jumps, cancelled turns, a drag, a
@@ -97,8 +97,9 @@ entry to `intended.mjs`: the defect id or changelog line, `after` (the last
 release without the change), and two checks. `allows` predicts both the old value
 and the new one; a check that only recognises the kind of difference would hide
 later defects of that kind. `missing` names the places where the change is due
-but absent: there the two engines are equal, so nothing else would report it. An
-entry that explains nothing also fails the run. After the next release its
+but absent: there the two engines are equal, so nothing else would report it. A
+change that only does something sooner compares with `after`, what the release has
+one step later. An entry that explains nothing also fails the run. After the next release its
 entries switch themselves off; delete them then.
 
 To see it fail, copy `packages/core/src`, break the copy and pass it with

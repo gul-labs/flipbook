@@ -91,7 +91,11 @@ const START = {
 };
 
 const load = (choose) => (s) => s.call('loadFromHTML', choose(s.pages, s.extra));
-const update = (choose) => (s) => s.call('updateFromHtml', choose(s.pages, s.extra));
+/** One frame on its own after it: `intended.mjs` needs what the release has by then. */
+const update = (choose) => (s) => {
+  s.call('updateFromHtml', choose(s.pages, s.extra));
+  s.frames(1);
+};
 
 const SWAP = {
   'reload same': load((p) => p),
@@ -290,6 +294,16 @@ function batchCanvasStyles(document) {
 }
 
 /**
+ * Every attribute with its value, in order. Of `class` and `style` only that they
+ * are there: their values are compared in a way of their own.
+ */
+function attributesOf(node) {
+  return Array.from(node.attributes, ({ name, value }) =>
+    name === 'class' || name === 'style' ? name : `${name}=${JSON.stringify(value)}`,
+  ).join(' ');
+}
+
+/**
  * Play one script on a fresh book and return its log: per step, what was called
  * and a `Map` from the name of each thing observed to its value.
  */
@@ -353,7 +367,7 @@ export function play({ window, screen, PageFlip }, book, script) {
     const describe = (name, node) => {
       seen.set(`class of ${name}`, node.className);
       seen.set(`style of ${name}`, node.style.cssText);
-      seen.set(`attributes of ${name}`, node.getAttributeNames().join(' '));
+      seen.set(`attributes of ${name}`, attributesOf(node));
       if (isPage(node) || node.hasAttribute('data-stf-clone')) {
         seen.set(`content of ${name}`, node.innerHTML);
       }

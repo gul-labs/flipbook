@@ -98,7 +98,8 @@ function compare(book) {
     // Both logs come from the same script, so they have the same steps.
     before.steps.forEach((old, n) => {
       const next = now.steps[n];
-      const step = { name: old.name, call: old.call, before: old, now: next };
+      const after = before.steps[n + 1];
+      const step = { name: old.name, call: old.call, before: old, now: next, after };
       for (const watcher of watchers) watcher.step(step);
       result.steps += 1;
       if (next.seen.get('events').includes('flip {')) result.turns += 1;

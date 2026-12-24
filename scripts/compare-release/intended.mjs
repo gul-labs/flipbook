@@ -12,6 +12,9 @@
  * order. `missing(record)` lists the places where the change was due and is not
  * there, which `allows` never hears about: the engines are then simply equal.
  *
+ * A step has the logs `before` (the release) and `now`, and `after`: the release
+ * one step later, for a change that only does something sooner.
+ *
  * A class difference is one class of one element: `word`, and how often the
  * element had it `before` and has it `now`.
  */
@@ -20,6 +23,14 @@ const words = (text) => (text ?? '').split(' ').filter(Boolean);
 const isCopy = (name) => name.endsWith('(copy)');
 const isEngines = (name) => name.startsWith('stf__');
 const pageOf = (what) => /^class of (p\d+)$/.exec(what)?.[1];
+
+/** In the step of an `updateFromHtml`: the pages on screen after it. Else none. */
+function shownByUpdate({ call, now }) {
+  const visible = now.seen.get('getVisiblePages');
+  return call?.method === 'updateFromHtml' && visible.startsWith('[')
+    ? JSON.parse(visible).map((index) => call.pages[index])
+    : [];
+}
 
 export const INTENDED = [
   {
@@ -88,12 +99,8 @@ export const INTENDED = [
       let onScreen = [];
 
       return {
-        step({ call, now: next }) {
-          const visible = next.seen.get('getVisiblePages');
-          onScreen =
-            call?.method === 'updateFromHtml' && visible.startsWith('[')
-              ? JSON.parse(visible).map((index) => call.pages[index])
-              : [];
+        step(step) {
+          onScreen = shownByUpdate(step);
         },
         allows({ what, word, before, now }) {
           return word === '--shown' && before === 0 && now === 1 && onScreen.includes(pageOf(what));
@@ -103,6 +110,57 @@ export const INTENDED = [
             .map((page) => `class of ${page}`)
             .filter((what) => !words(next.seen.get(what)).includes('--shown'))
             .map((what) => ({ what, expected: '--shown' }));
+        },
+      };
+    },
+  },
+  {
+    id: 'CHANGELOG 3.2.4, "updateFromHtml from a requestAnimationFrame or ResizeObserver callback"',
+    after: '3.2.3',
+    summary:
+      'the pages on screen are drawn when updateFromHtml returns, exactly as 3.2.3 draws them one frame later',
+
+    watch() {
+      let onScreen = [];
+      /** The release after its next frame. Every scripted update has one frame of its own. */
+      let drawn = null;
+
+      return {
+        step(step) {
+          onScreen = shownByUpdate(step);
+          drawn = step.after?.seen;
+        },
+        allows({ what, word, before, now }) {
+          const [, kind, page] = /^(class|style|attributes) of (p\d+)$/.exec(what) ?? [];
+          if (!onScreen.includes(page)) return false;
+          if (kind === 'class') {
+            return (
+              word === '--simple' &&
+              before === 0 &&
+              now === 1 &&
+              words(drawn.get(what)).includes(word)
+            );
+          }
+          if (now !== drawn.get(what)) return false;
+          // Of the attributes, only `style` is new.
+          return (
+            kind === 'style' ||
+            before ===
+              words(now)
+                .filter((a) => a !== 'style')
+                .join(' ')
+          );
+        },
+        missing({ now: next }) {
+          return onScreen.flatMap((page) => [
+            ...['style', 'attributes']
+              .map((kind) => `${kind} of ${page}`)
+              .filter((what) => next.seen.get(what) !== drawn.get(what))
+              .map((what) => ({ what, expected: drawn.get(what) })),
+            ...[`class of ${page}`]
+              .filter((what) => !words(next.seen.get(what)).includes('--simple'))
+              .map((what) => ({ what, expected: '--simple' })),
+          ]);
         },
       };
     },

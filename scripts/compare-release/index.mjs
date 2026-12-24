@@ -57,11 +57,14 @@ function lastRelease() {
 
 /** Unpack the engine source of `ref` into `directory`. */
 function checkOut(ref, directory) {
-  let archive;
+  // By way of a file: `tar` may stop at the end mark, before the padding after it,
+  // and writing the rest to its standard input then fails now and again (EPIPE).
+  const archive = `${directory}.tar`;
   try {
-    archive = git(
+    git(
       'archive',
       '--format=tar',
+      `--output=${archive}`,
       ref,
       'packages/core/src',
       'packages/core/package.json',
@@ -73,7 +76,7 @@ function checkOut(ref, directory) {
     );
   }
   mkdirSync(directory);
-  execFileSync('tar', ['-xf', '-', '-C', directory], { input: archive });
+  execFileSync('tar', ['-xf', archive, '-C', directory]);
   return path.join(directory, 'packages/core');
 }
 
