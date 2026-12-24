@@ -487,7 +487,7 @@ export class PageCollection {
    * @param {number} pageNum - Page index (from 0s)
    */
   public show(pageNum: number | null = null): void {
-    pageNum ??= this.currentPageIndex;
+    pageNum ??= this.arriving ?? this.currentPageIndex;
 
     if (pageNum < 0 || pageNum >= this.pages.length) return;
 
@@ -523,6 +523,8 @@ export class PageCollection {
 
   /** How many times a spread has been shown. */
   private shows = 0;
+  /** The page being shown, until it is the current one. A resize meanwhile is not to undo a jump. */
+  private arriving: number | null = null;
 
   /**
    * Show current spread
@@ -541,6 +543,7 @@ export class PageCollection {
     // `rtl` the same index is the RIGHT leaf, and a side-shaped name would
     // invite someone to "correct" `currentPageIndex` to match the side.
     const headIdx = at(spread, 0);
+    this.arriving = headIdx;
 
     // X2 / RTL mirroring. This is the ONLY reading-direction-dependent branch
     // in the engine, and it is deliberately the only one.
@@ -633,6 +636,7 @@ export class PageCollection {
       this.render.setRightPage(at(this.pages, headIdx));
     }
     if (overtaken()) return;
+    this.arriving = null;
 
     // Unchanged, and it must be: the spread HEAD is the first page read, in
     // both readings. "Page 5" means the same page whichever way the book binds,

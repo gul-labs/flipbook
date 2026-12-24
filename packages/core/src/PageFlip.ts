@@ -1133,11 +1133,7 @@ export class PageFlip extends EventObject {
   ): void {
     if (this.isDestroyed()) return;
 
-    const calcNow = this.flipController?.getCalculation() ?? null;
-    const nestedTurn = calcNow !== null && calcNow !== priorCalc;
-    if (!nestedTurn) {
-      this.pages?.show();
-    }
+    this.pages?.show();
 
     if (this.isDestroyed()) return;
 
@@ -1686,12 +1682,13 @@ export class PageFlip extends EventObject {
    * @param {Orientation} newOrientation - New page orientation (portrait, landscape)
    */
   public [ADOPT_ORIENTATION](newOrientation: Orientation): void {
-    // Finish wrapper measurement and align the spread cursor before READ can
-    // start another turn. The old cursor indexes a different spread table.
-    this.uiOrThrow[SET_ORIENTATION_STYLE](newOrientation);
+    // Align the spread cursor and finish wrapper measurement before READ can
+    // start another turn. The old cursor indexes a different spread table. It comes
+    // first: the measurement writes to pages, and their own code can turn the book.
     const pages = this.pages;
     const spread = pages?.getSpreadIndexByPage(pages.getCurrentPageIndex());
     if (pages && spread != null) pages[SET_SPREAD_INDEX](spread);
+    this.uiOrThrow[SET_ORIENTATION_STYLE](newOrientation);
     finishAll(
       () => this.abandonInFlightTurn(),
       () => {
@@ -1739,9 +1736,15 @@ export class PageFlip extends EventObject {
     if (!hadWork) return false;
 
     const turn = flipController.getCalculation();
+    const mover = flipController.getMover();
     this.render.cancelAnimation();
-    // That took classes off pages, which can run their own code. What it began or
-    // ended there came later than this.
+    // The renderer drops the copies of the pages it shows. A turn begun while the
+    // orientation changes can have one of another page.
+    if (flipController.getCalculation() === turn || flipController.getMover() !== mover) {
+      mover?.dropCopy();
+    }
+    // Both write to pages, which can run their own code. What it began or ended there
+    // came later than this.
     if (flipController.getCalculation() !== turn) return true;
     // Drop the old pointer BEFORE abandon. `abandon()` emits READ; a listener
     // may start a new pointerdown. Resetting afterwards wiped that gesture

@@ -5,7 +5,8 @@
 /**
  * Whatever a page's own code does while the engine writes to it, and whatever
  * the host does next, a book at rest shows the pages it says it shows, and no
- * page outside a book is left with the engine's `--shown`.
+ * page outside a book is left with the engine's `--shown`, or in the box of a book
+ * that does not have it.
  *
  * Random books, random requests, and pages that make requests of their own from
  * every callback a custom element has. A failure names its seed: put that seed in
@@ -18,12 +19,41 @@ import { PageFlip, PageFlipError } from '@gullabs/flipbook-core';
 const FIRST = 0;
 const SEEDS = 2000;
 /** Defects that only a longer run found. */
-const RARE = [14122, 125333, 125999, 142989, 155108, 176425];
+const RARE = [
+  5531, 7287, 10344, 11524, 1100240, 1303616, 1404182, 1602247, 1905681, 2005456, 2348272, 2411697,
+  3132087,
+];
+
+/** How often each request is made. */
+const weights = {
+  update: 7,
+  load: 2,
+  jump: 3,
+  flip: 2,
+  next: 4,
+  prev: 1,
+  cancel: 1,
+  redraw: 1,
+  resize: 2,
+  reading: 1,
+  clear: 1,
+  destroy: 0.5,
+  transfer: 2,
+  claim: 2,
+};
+/** And from the copy of a page that turns, which is there for a few callbacks only. */
+const turns = { next: 4, prev: 1, flip: 1, cancel: 2, jump: 2 };
 
 /** What a page does when one of its callbacks runs. */
-let react: (() => void) | null = null;
+let react: ((page: HTMLElement) => void) | null = null;
 /** Every page made for this seed. */
 let made: HTMLElement[] = [];
+/** How wide each book's host is: 500 holds two pages, 390 one. */
+const widths = new WeakMap<Element, number>();
+
+/** What the seeds did, so that a run that tests nothing does not pass. */
+const did = new Map<string, number>();
+const tally = (what: string): void => void did.set(what, (did.get(what) ?? 0) + 1);
 
 beforeAll(() => {
   customElements.define(
@@ -31,13 +61,13 @@ beforeAll(() => {
     class extends HTMLElement {
       static observedAttributes = ['class', 'style'];
       connectedCallback(): void {
-        react?.();
+        react?.(this);
       }
       disconnectedCallback(): void {
-        react?.();
+        react?.(this);
       }
       attributeChangedCallback(): void {
-        react?.();
+        react?.(this);
       }
     },
   );
@@ -52,6 +82,10 @@ const onError = (event: ErrorEvent): void => {
   uncaught.push(event.error);
 };
 
+const own = (['offsetWidth', 'offsetHeight'] as const).map(
+  (name) => [name, Object.getOwnPropertyDescriptor(HTMLElement.prototype, name)] as const,
+);
+
 beforeEach(() => {
   vi.stubGlobal('requestAnimationFrame', (run: (time: number) => void) => {
     frames.set(nextFrame, run);
@@ -59,12 +93,22 @@ beforeEach(() => {
   });
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
   window.addEventListener('error', onError);
+  const width = function (this: HTMLElement): number {
+    const host = this.closest('.wild-host');
+    return (host && widths.get(host)) ?? 0;
+  };
+  Object.defineProperty(HTMLElement.prototype, 'offsetWidth', { configurable: true, get: width });
+  Object.defineProperty(HTMLElement.prototype, 'offsetHeight', {
+    configurable: true,
+    get: () => 300,
+  });
 });
 
 afterEach(() => {
   react = null;
   window.removeEventListener('error', onError);
   vi.unstubAllGlobals();
+  for (const [name, was] of own) Object.defineProperty(HTMLElement.prototype, name, was ?? {});
   document.body.replaceChildren();
 });
 
@@ -105,8 +149,12 @@ function wrongWith(seed: number): string | null {
       made.push(page);
       return page;
     });
+  const hosts: HTMLElement[] = [];
   const books = [0, 1].map(() => {
     const host = document.createElement('div');
+    host.className = 'wild-host';
+    widths.set(host, chance(0.5) ? 500 : 390);
+    hosts.push(host);
     document.body.append(host);
     const book = new PageFlip(host, {
       width: 200,
@@ -140,63 +188,120 @@ function wrongWith(seed: number): string | null {
     return fresh(2 + below(7));
   };
 
-  const operate = (): void => {
+  const pick = (from: Record<string, number>): string => {
+    let at = random() * Object.values(from).reduce((sum, weight) => sum + weight);
+    return Object.keys(from).find((name) => (at -= from[name] as number) < 0) as string;
+  };
+  /** The pages each book had before the request that is being answered. */
+  let had = books.map(pagesOf);
+  /** The pages each book was last asked to have. */
+  const wants = books.map(pagesOf);
+  /** A page cannot be in two books. */
+  const without = (pages: HTMLElement[], theirs: HTMLElement[] = []): HTMLElement[] =>
+    pages.filter((page) => !theirs.includes(page));
+
+  const operate = (name = pick(weights)): void => {
     const which = below(2);
     const book = books[which] as PageFlip;
     const other = books[1 - which] as PageFlip;
-    const kind = below(20);
-    const count = book.isDestroyed() ? 0 : book.getPageCount();
+    const gone = book.isDestroyed();
+    const count = gone ? 0 : book.getPageCount();
+    if (depth === 0) had = books.map(pagesOf);
     const say = (what: string): void => void log.push(`${'>'.repeat(depth)}${which}.${what}`);
-    try {
-      if (kind < 7) {
-        const pages = choose(book);
+    const give = (page: HTMLElement): void => {
+      // Unless the first is to have it again.
+      if (wants[which]?.includes(page) || other.isDestroyed()) return;
+      const pages = [page, ...without(pagesOf(other), [page, ...(wants[which] ?? [])])];
+      wants[1 - which] = pages;
+      other.updateFromHtml(pages);
+      if (!other.isDestroyed() && pagesOf(other).includes(page)) tally('page that changed books');
+    };
+    const ask: Record<string, () => void> = {
+      update: () => {
+        const pages = without(choose(book), wants[1 - which]);
         say(`update(${pages.map((page) => page.id).join()})`);
+        wants[which] = pages;
         book.updateFromHtml(pages);
-      } else if (kind < 9) {
-        const pages = choose(book);
+      },
+      load: () => {
+        const pages = without(choose(book), wants[1 - which]);
         say(`load(${pages.map((page) => page.id).join()})`);
+        wants[which] = pages;
         book.loadFromHTML(pages);
-      } else if (kind < 12) {
+      },
+      jump: () => {
         const page = below(Math.max(count, 1));
         say(`turnToPage(${page})`);
         book.turnToPage(page);
-      } else if (kind < 14) {
-        say('flipNext');
-        book.flipNext();
-      } else if (kind < 15) {
-        say('flipPrev');
-        book.flipPrev();
-      } else if (kind < 16) {
-        say('update()');
+      },
+      flip: () => {
+        const page = below(Math.max(count, 1));
+        say(`flipToPage(${page})`);
+        book.flipToPage(page);
+      },
+      next: () => (say('flipNext'), void book.flipNext()),
+      prev: () => (say('flipPrev'), void book.flipPrev()),
+      cancel: () => (say('cancelTurn'), void book.cancelTurn()),
+      redraw: () => (say('update()'), book.update()),
+      resize: () => {
+        const host = hosts[which] as HTMLElement;
+        widths.set(host, widths.get(host) === 500 ? 390 : 500);
+        say(`resize(${widths.get(host)})`);
         book.update();
-      } else if (kind < 17) {
-        say('clear');
-        book.clear();
-      } else if (kind < 18 && chance(0.3)) {
-        say('destroy');
-        book.destroy();
-      } else if (count > 0 && !other.isDestroyed()) {
-        // Out of one book, and into the other if nobody put it back meanwhile.
+      },
+      reading: () => {
+        const readingDirection =
+          !gone && book.getSettings().readingDirection === 'rtl' ? 'ltr' : 'rtl';
+        say(readingDirection);
+        book.updateSettings({ readingDirection });
+      },
+      clear: () => (say('clear'), (wants[which] = []), book.clear()),
+      destroy: () => (say('destroy'), (wants[which] = []), book.destroy()),
+      // Out of one book, and into the other.
+      transfer: () => {
+        if (count === 0) return;
         const page = book.getPageElement(below(count)) as HTMLElement;
         say(`hands over ${page.id}`);
-        book.updateFromHtml(pagesOf(book).filter((one) => one !== page));
-        if (pagesOf(book).includes(page) || other.isDestroyed()) return;
-        other.updateFromHtml([page, ...pagesOf(other).filter((one) => one !== page)]);
-      }
+        const rest = without(pagesOf(book), [page, ...(wants[1 - which] ?? [])]);
+        wants[which] = rest;
+        book.updateFromHtml(rest);
+        give(page);
+      },
+      // The same, of a page that the book is letting go of, or has already.
+      claim: () => {
+        const page = had[which]?.[below(had[which].length)];
+        if (page === undefined) return;
+        say(`loses ${page.id}`);
+        give(page);
+      },
+    };
+    try {
+      ask[name]?.();
+      tally(`${name} at depth ${depth}`);
+      tally(`depth ${depth}`);
+      tally(`book ${which}`);
     } catch (error: unknown) {
-      // An answer to a request made at the wrong moment. Anything else is a defect.
-      if (error instanceof PageFlipError && error.kind !== 'internal') return;
-      wrong.push(`threw ${String(error)}`);
+      // What a book says that is gone, or that has no pages. From any other book, or
+      // for any other reason, it is a defect.
+      const code = error instanceof PageFlipError ? error.code : '';
+      if (code === 'DESTROYED' && gone) return;
+      const absent = { jump: 'INVALID_PAGE', flip: 'PAGE_NOT_IN_SPREAD' }[name];
+      if (code === absent && !gone && count === 0) return;
+      wrong.push(`${name} threw ${String(error)}`);
     }
   };
 
   let depth = 0;
   let left = 12;
-  const wild = (): void => {
-    if (depth >= 2 || left === 0 || !chance(0.08)) return;
+  const wild = (page: HTMLElement): void => {
+    const copy = page.hasAttribute('data-stf-clone');
+    if (depth >= 2 || left === 0 || !chance(copy ? 0.3 : 0.08)) return;
     left--;
     depth++;
-    operate();
+    const from = copy && chance(0.7) ? turns : weights;
+    operate(pick(from));
+    // As in: drop what is going on, and ask for something else.
+    if (chance(0.3)) operate(pick(from));
     depth--;
   };
 
@@ -218,7 +323,20 @@ function wrongWith(seed: number): string | null {
           wrong.push(`a frame threw ${String(error)}`);
         }
       }
+      if (wrong.length === 0) checkTurns();
     }
+  };
+
+  const copies = (book: PageFlip): number =>
+    book.getBlockElement().querySelectorAll('[data-stf-clone]').length;
+  /** A soft page that turns alone does so as a copy. */
+  const checkTurns = (): void => {
+    books.forEach((book, i) => {
+      if (book.isDestroyed() || !book.isAnimating() || book.getSettings().hardCovers) return;
+      if (book.getOrientation() !== 'portrait') return;
+      tally('turn of a copy');
+      if (copies(book) !== 1) wrong.push(`book ${i} turns ${copies(book)} copies`);
+    });
   };
 
   const check = (): void => {
@@ -236,8 +354,30 @@ function wrongWith(seed: number): string | null {
       if (names(shown) !== names(says) || !says.every((page) => shown.includes(page))) {
         wrong.push(`book ${books.indexOf(book)} says ${names(says)}, shows ${names(shown)}`);
       }
+      const has = pagesOf(book).map((page) => page.id);
+      const asked = (wants[books.indexOf(book)] ?? []).map((page) => page.id);
+      if (has.join() !== asked.join()) {
+        wrong.push(`book ${books.indexOf(book)} has ${has.join()}, asked for ${asked.join()}`);
+      }
+      // Which side of the spine each is on.
+      const { readingDirection } = book.getSettings();
+      const sides = says.map((page) => (page.className.match(/--(left|right)/g) ?? []).join());
+      const spread = readingDirection === 'rtl' ? '--right --left' : '--left --right';
+      const right =
+        book.getOrientation() === 'portrait'
+          ? sides.every((side) => side === '--right')
+          : sides.length === 2
+            ? sides.join(' ') === spread
+            : sides.every((side) => side === '--left' || side === '--right');
+      if (!right) wrong.push(`book ${books.indexOf(book)}: ${names(says)} on ${sides.join(' ')}`);
+      if (copies(book) > 0) wrong.push(`book ${books.indexOf(book)} has a fold copy left`);
     });
     for (const page of made) {
+      const box = page.closest('.stf__block');
+      const keeper = live[blocks.indexOf(box as HTMLElement)];
+      if (box && !(keeper && pagesOf(keeper).includes(page))) {
+        wrong.push(`${page.id} is in a book that does not have it`);
+      }
       if (!page.classList.contains('--shown')) continue;
       if (!blocks.some((block) => block.contains(page))) wrong.push(`${page.id} left --shown`);
     }
@@ -246,6 +386,7 @@ function wrongWith(seed: number): string | null {
   for (let step = 0; step < 6 && wrong.length === 0; step++) {
     react = wild;
     operate();
+    checkTurns();
     if (chance(0.3)) continue;
     drain();
     react = null;
@@ -261,6 +402,7 @@ function wrongWith(seed: number): string | null {
 
 test('a book at rest shows the pages it says, whatever its pages do', () => {
   const failed: string[] = [];
+  did.clear();
   const seeds = [...Array.from({ length: SEEDS }, (_, i) => FIRST + i), ...RARE];
   for (const seed of seeds) {
     const wrong = wrongWith(seed);
@@ -269,4 +411,17 @@ test('a book at rest shows the pages it says, whatever its pages do', () => {
   expect(`${failed.length} of ${seeds.length}\n${failed.slice(0, 5).join('\n')}`).toBe(
     `0 of ${seeds.length}\n`,
   );
+  if (SEEDS < 2000) return;
+  // About half of what they do today. Below that they no longer test what they say.
+  const least: Record<string, number> = {
+    'book 0': 9000,
+    'book 1': 9000,
+    'page that changed books': 1100,
+    'turn of a copy': 290,
+  };
+  for (const [name, weight] of Object.entries(weights)) {
+    for (const depth of [0, 1, 2]) least[`${name} at depth ${depth}`] = 200 * weight;
+  }
+  const short = Object.entries(least).filter(([what, n]) => (did.get(what) ?? 0) < n);
+  expect(short.map(([what, n]) => `${what}: ${did.get(what) ?? 0} of ${n}`)).toEqual([]);
 }, 60_000);

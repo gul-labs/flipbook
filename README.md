@@ -97,7 +97,7 @@ Measured from the published artifacts, both terser-minified, zero runtime depend
 |                                      | raw (min) |    gzip |  brotli |
 | ------------------------------------ | --------: | ------: | ------: |
 | `page-flip@2.0.7` (upstream)         |   44.1 kB | 10.4 kB |  9.3 kB |
-| `@gullabs/flipbook-core` HTML engine |   73.4 kB | 21.2 kB | 18.9 kB |
+| `@gullabs/flipbook-core` HTML engine |   73.8 kB | 21.4 kB | 19.0 kB |
 
 Larger than upstream because of RTL, reduced motion, typed errors, validation,
 and the portrait back-curl fix. This is not a smaller drop-in replacement; it is

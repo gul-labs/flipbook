@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { GET_COLLECTION } from '../internal';
+import { GET_COLLECTION, LOAD_GENERATION } from '../internal';
 import { COMMIT_TURN, EMIT_STATE, EMIT_TURN_PROGRESS, SET_SPREAD_INDEX } from '../internal';
 import { foldSide, Orientation } from '../Render/Render';
 import type { PageFlip } from '../PageFlip';
@@ -401,10 +401,11 @@ export class Flip {
     phantom: number | null = null,
   ): boolean {
     const outgoing = this.turnGeneration;
+    const load = this.app[LOAD_GENERATION];
     this.reset();
     // That wrote classes, which can run a page's own code. What it began, loaded
     // or destroyed came later than this.
-    if (this.turnGeneration !== outgoing) {
+    if (this.turnGeneration !== outgoing || this.app[LOAD_GENERATION] !== load) {
       this.refusal = 'superseded';
       return false;
     }
@@ -512,8 +513,8 @@ export class Flip {
 
       // Making the copy can run the page's own code, and that may end this turn.
       if (this.turnGeneration !== generation) {
-        // Unless the newer turn moves the same copy.
-        if (mover !== (this.flippingPage as Page | null)) mover.getCopyOwner()?.hideTemporaryCopy();
+        // Unless the newer turn moves the same copy, or has one of its own by now.
+        if (mover !== (this.flippingPage as Page | null)) mover.dropCopy();
         return;
       }
 
@@ -1005,6 +1006,7 @@ export class Flip {
     // and that turn restamps `this.turnDirection`. The commit below belongs to
     // *this* turn.
     const turnDirection = this.turnDirection;
+    const spreads = this.app[GET_COLLECTION]().getSpreadCount();
 
     const onEnd = (): void => {
       // callback function
@@ -1026,7 +1028,10 @@ export class Flip {
       if (this.turnGeneration !== generation) return;
 
       const commit = (): void => {
-        if (isTurned) {
+        // A resize and `clear()` end the turn: its step is one in a spread table that
+        // is gone. But a page can ask for another before they get that far, which
+        // finishes this one here.
+        if (isTurned && this.app[GET_COLLECTION]().getSpreadCount() === spreads) {
           // A `flipToPage` re-installs its phantom index for exactly this
           // instant, so the one-step commit below steps off it and lands on the
           // requested spread. Between `start()` and here the collection reported
@@ -1109,6 +1114,11 @@ export class Flip {
    */
   public getCalculation(): FlipCalculation | null {
     return this.calc;
+  }
+
+  /** The page that turns, or its copy. `null` while the book is at rest. */
+  public getMover(): Page | null {
+    return this.flippingPage;
   }
 
   /**

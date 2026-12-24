@@ -15,18 +15,22 @@ export function engineDiv(name: string): HTMLElement {
   return div;
 }
 
-/** The box each book keeps its pages in, wherever the book is. */
-const blocks = new WeakSet<Element>();
+/**
+ * Marks the box each book keeps its pages in, wherever the book is, for as long as
+ * the book has it. A property under a registered symbol: every copy of the engine
+ * on the page (one from `import`, one from `require`) reads the same mark, no
+ * markup can set it, a clone does not have it, and nothing global is needed.
+ */
+const BLOCK = Symbol.for('@gullabs/flipbook-core:block');
 
-export function engineBlock(): HTMLElement {
-  const block = engineDiv('block');
-  blocks.add(block);
-  return block;
+type Marked = Element & { [BLOCK]?: boolean };
+
+export function markBlock(block: Marked, inUse: boolean): void {
+  block[BLOCK] = inUse;
 }
 
-/** Known by identity: a host may have a class of the same name on its own element. */
-export function isBlock(element: Element | null): boolean {
-  return element !== null && blocks.has(element);
+export function isBlock(element: Marked | null): boolean {
+  return element?.[BLOCK] === true;
 }
 
 /**

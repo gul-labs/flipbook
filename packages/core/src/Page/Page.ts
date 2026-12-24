@@ -297,6 +297,11 @@ export class Page {
     return this.copyOwner;
   }
 
+  /** Remove this fold copy, unless its page has made another since. */
+  public dropCopy(): void {
+    if (this.copyOwner?.getTemporaryCopy() === this) this.copyOwner.hideTemporaryCopy();
+  }
+
   public hideTemporaryCopy(): void {
     // Forgotten first: removing it runs `disconnectedCallback`.
     const { copiedElement, temporaryCopy } = this;
@@ -581,8 +586,11 @@ export class Page {
    */
   public setOrientation(orientation: PageOrientation): void {
     this.orientation = orientation;
+    // An update from a page that is on its way out still has it in this collection.
+    if (this.render.hasLost(this)) return;
     this.element.classList.remove('--left', '--right');
-
+    // As in `setDrawingDensity`: it may be on the other side by now, or gone.
+    if (this.orientation !== orientation || this.render.hasLost(this)) return;
     this.element.classList.add(orientation === PageOrientation.RIGHT ? '--right' : '--left');
     // Class change changes what the next draw means — bust the style memo.
     this.invalidateDrawCache();

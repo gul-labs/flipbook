@@ -9,4 +9,4 @@ Core: a drag folds the page it was pressed on, also after a fast flick or with t
 
 React: instant turns requested from the opening `onPageChange` are refused instead of being shown and undone; a `style` changed together with `hardCovers` wins; `lazyRadius` with component pages no longer loses a quick second turn, a drag or a press while the pages on screen are loaded.
 
-The HTML engine grows to 73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip.
+The HTML engine grows to 73.82 kB raw / 19.00 kB brotli / 21.43 kB gzip.

@@ -1623,43 +1623,41 @@ export class Render {
       // Asked anew each time: hiding a page can run its own code, and that may load
       // other pages or turn the book.
       if (this.collectWorkingSet().has(page)) continue;
-      this.lastShown.delete(page);
-
-      // Hide by REMOVING the shown class, not by writing `display:none`
-      // inline — and certainly not by wiping cssText, which took the
-      // consumer's own inline styles with it every frame.
-      this.hide(page);
 
       // Temporary-copy trap: the mover is the CLONE; cleanup runs on the owner.
       // Only while that clone is still the owner's copy. A completed turn drops
       // its copy before READ, and a turn chained from that READ clones the
       // same leaf again before this frame; hiding through the owner here
       // detached the NEW copy, and the chained turn animated invisibly.
-      const owner = page.getCopyOwner();
-      if (owner !== null) {
-        if (owner.getTemporaryCopy() === page) owner.hideTemporaryCopy();
-      } else if (
-        page.getTemporaryCopy() !== null &&
-        page.getTemporaryCopy() !== this.flippingPage
-      ) {
-        // Owner left the set while still holding a clone that is not the
-        // current mover (stale after a slot swap). Same hide the full-scan
-        // clear used to perform per page.
-        page.hideTemporaryCopy();
-      }
+      //
+      // Or the owner left the set while still holding a clone that is not the
+      // current mover (stale after a slot swap). Same hide the full-scan
+      // clear used to perform per page.
+      //
+      // Before the page is hidden: a turn begun from there can have a clone of it.
+      const copy = page.getCopyOwner() === null ? page.getTemporaryCopy() : page;
+      if (copy !== this.flippingPage) copy?.dropCopy();
+      if (this.collectWorkingSet().has(page)) continue;
+      this.lastShown.delete(page);
+
+      // Hide by REMOVING the shown class, not by writing `display:none`
+      // inline — and certainly not by wiping cssText, which took the
+      // consumer's own inline styles with it every frame.
+      this.hide(page);
     }
 
     this.collectShownSet();
   }
 
-  /**
-   * Not a page that another book has taken: it may be on screen there. One handed
-   * back to the host is still this book's to clean.
-   */
+  /** Another book has taken the page, which may be on screen there. */
+  public hasLost(page: Page): boolean {
+    const parent = nodeOf(page.getElement(), 'parentElement');
+    return parent !== this.element && isBlock(parent);
+  }
+
+  /** One handed back to the host is still this book's to clean. */
   private hide(page: Page): void {
-    const element = page.getElement();
-    const parent = nodeOf(element, 'parentElement');
-    if (parent === this.element || !isBlock(parent)) removeClass(element, '--shown');
+    if (!this.hasLost(page)) removeClass(page.getElement(), '--shown');
   }
 
   /**
@@ -1682,18 +1680,14 @@ export class Render {
    * may be on screen again.
    */
   private sweepShownSet(victims = this.collectShownSet()): void {
+    // The clones first, or a turn begun from `hide` moves one that then goes. Each
+    // is a victim itself, or that of a leaf that is one.
+    const copies = victims.map((page) =>
+      page.getCopyOwner() === null ? page.getTemporaryCopy() : page,
+    );
+    for (const copy of copies) copy?.dropCopy();
     for (const page of victims) {
-      if (!this.lastShown.delete(page)) continue;
-      this.hide(page);
-      const owner = page.getCopyOwner();
-      if (owner !== null) {
-        owner.hideTemporaryCopy();
-      } else {
-        // Real leaf: drop any clone it still owns. The clone half is handled
-        // via copyOwner above; this covers an owner present without its clone
-        // still sitting in `victims` (clone already detached).
-        page.hideTemporaryCopy();
-      }
+      if (this.lastShown.delete(page)) this.hide(page);
     }
   }
 

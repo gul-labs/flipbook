@@ -487,7 +487,7 @@ tears the book down mid-animation.
 ## Known gaps in the current state
 
 - **Bundle size.** The packed HTML engine after the 2026-12-23 defect fixes
-  (3.2.4) is **73.35 kB raw / 18.85 kB brotli / 21.24 kB gzip** (size-limit)
+  (3.2.4) is **73.82 kB raw / 19.00 kB brotli / 21.43 kB gzip** (size-limit)
   against owner-approved ceilings of **74.1 / 19.05 / 21.45 kB** (2026-12-24). In
   3.2.3 it was 67.54 / 17.16 / 19.26 against 68 / 17.2 / 19.4. On
   2026-09-28 it was 68.329 / 16.712 / 18.937 against 69 / 16.8 / 19.0. The

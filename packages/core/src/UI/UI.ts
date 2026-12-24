@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { addClass, detach, engineBlock, engineDiv, isElement, nodeOf } from '../dom';
+import { addClass, detach, engineDiv, isElement, markBlock, nodeOf } from '../dom';
 import { GET_RENDER, GET_COLLECTION, GET_FLIP, LOAD_GENERATION } from '../internal';
 import type { Point } from '../BasicTypes';
 import { finishAll } from '../Event/EventObject';
@@ -238,7 +238,8 @@ export class UI {
     this.observeResize();
 
     // Second wrapper to HTML page
-    this.distElement = engineBlock();
+    this.distElement = engineDiv('block');
+    markBlock(this.distElement, true);
     this.wrapper.append(this.distElement);
 
     this.adoptAll(items);
@@ -383,6 +384,7 @@ export class UI {
 
     this.distElement.remove();
     this.wrapper.remove();
+    markBlock(this.distElement, false);
 
     // Hand the host element back the way its owner left it, last one out. Until
     // then its styles and classes belong to the newest book still on it, which
@@ -505,9 +507,16 @@ export class UI {
    * `false` when the leaf is no longer the caller's to move. Either write runs
    * the page's `attributeChangedCallback`, and one that loads other pages has
    * dropped this leaf, taken it over, or kept it (see `updateItems`).
+   *
+   * Nor when it is for another book and that one no longer wants it (`unwanted`):
+   * then the record stays, or nobody could hand the leaf back.
    */
-  private undress(item: HTMLElement, original: AdoptedLeaf): boolean {
-    const taken = (): boolean => this.adopted.get(item) !== original;
+  private undress(
+    item: HTMLElement,
+    original: AdoptedLeaf,
+    unwanted: () => boolean = () => false,
+  ): boolean {
+    const taken = (): boolean => this.adopted.get(item) !== original || unwanted();
 
     if (taken()) return false;
     item.style.cssText = original.cssText;
@@ -536,7 +545,11 @@ export class UI {
    * overwrites engine style on the first frame, so anything captured later is
    * the engine's own styling, not the consumer's.
    */
-  private adopt(item: HTMLElement, previous: HTMLElement | undefined): void {
+  private adopt(
+    item: HTMLElement,
+    previous: HTMLElement | undefined,
+    superseded: () => boolean,
+  ): void {
     if (!this.adopted.has(item)) {
       // Handed over from another UI: a second `loadFromHTML` with the same
       // pages builds this one while the old one still holds them. A snapshot
@@ -545,8 +558,12 @@ export class UI {
       // also what stops the old UI, on its way out, from taking the pages back
       // out of the new book.
       const owner = leafOwner.get(item);
-      const inherited = owner?.adopted.get(item);
-      if (owner && inherited && !owner.undress(item, inherited)) return;
+      let inherited = owner?.adopted.get(item);
+      if (owner && inherited && !owner.undress(item, inherited, superseded)) {
+        if (superseded() || leafOwner.has(item)) return;
+        // The old UI has handed it back meanwhile: it comes from the host now.
+        inherited = undefined;
+      }
       leafOwner.set(item, this);
 
       this.adopted.set(
@@ -596,12 +613,13 @@ export class UI {
     const placed: HTMLElement[] = [];
     const after = (page: HTMLElement): ChildNode | null => nodeOf(page, 'nextSibling');
     const inBlock = (page: HTMLElement): boolean => nodeOf(page, 'parentElement') === dist;
+    const superseded = (): boolean => this.app[LOAD_GENERATION] !== generation;
 
     for (const item of items) {
       const previous = placed[placed.length - 1];
 
       if (!inBlock(item)) {
-        this.adopt(item, previous);
+        this.adopt(item, previous, superseded);
       } else if (
         previous &&
         'moveBefore' in dist &&
@@ -615,11 +633,11 @@ export class UI {
           if (this.adopted.has(page)) {
             dist.moveBefore(page, stays ? item : after(previous));
           }
-          if (this.app[LOAD_GENERATION] !== generation) return;
+          if (superseded()) return;
         }
       }
 
-      if (this.app[LOAD_GENERATION] !== generation) return;
+      if (superseded()) return;
       // Unless its own `connectedCallback` took it out again.
       if (inBlock(item)) placed.push(item);
     }
