@@ -57,7 +57,7 @@ the copy already present; the copy then shows the frame from the hover.
 ## The recipe
 
 [`examples/media-pages/media.ts`](../examples/media-pages/media.ts) is the
-whole policy (about 200 lines, no dependencies). Copy it.
+whole policy (about 220 lines, no dependencies). Copy it.
 
 ```ts
 import { attachMediaPolicy } from './media';
@@ -85,8 +85,13 @@ It implements:
   loops yourself, pass `autoplayMutedLoops: false`; the policy then neither
   starts nor stops them, apart from pausing a page that leaves the screen.
 
-Media with sound or `controls` is not policed: a `play` event does not say
-whether the reader started it. If you feed such an element a `MediaStream`,
+- **Restarts:** pause again anything that starts within a second of its page
+  leaving the screen. Linux WebKit can restart a stream up to 240 ms after
+  `pause()` if its audio was still coming up, and the reader would hear a page
+  that is gone. To play sound from a page the reader just left, start it later.
+
+Otherwise, media with sound or `controls` is not policed: a `play` event does
+not say whether the reader started it. If you feed such an element a `MediaStream`,
 that same WebKit may start it, so set `srcObject` when the reader asks for it.
 
 React: attach it in `onReady` and detach on unmount

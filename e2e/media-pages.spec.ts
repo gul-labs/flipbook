@@ -279,6 +279,39 @@ test('a page inserted before the current one: playback follows the pages, not th
   await expect.poll(paused, { timeout: 10_000 }).toEqual({ clip: true, loop: false });
 });
 
+test("a clip the platform restarts as its page leaves stays quiet; a later start is the host's", async ({
+  page,
+}) => {
+  await open(page);
+  await startClip(page);
+
+  // Linux WebKit starts a stream again, unasked, up to 240 ms after `pause()`
+  // when its audio was still coming up. Done by hand here, for every browser.
+  const played = await page.evaluate(async () => {
+    const { book, clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const next = (type: string): Promise<unknown> =>
+      new Promise((resolve) => clip.addEventListener(type, resolve, { once: true }));
+    const stopped = next('pause');
+    book.turnToPage(0);
+    await stopped;
+    const restarted = next('play');
+    clip.play().catch(() => {});
+    await restarted;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return !clip.paused;
+  });
+  expect(played).toBe(false);
+
+  await page.waitForTimeout(1000);
+  const playedLater = await page.evaluate(async () => {
+    const { clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    await clip.play();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return !clip.paused;
+  });
+  expect(playedLater).toBe(true);
+});
+
 test('the current page is taken out of the book: its sound stops', async ({ page }) => {
   await open(page);
   await startClip(page);

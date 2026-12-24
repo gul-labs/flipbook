@@ -89,7 +89,9 @@ All notable changes to this monorepo will be documented in this file.
 ### Fixed — examples
 
 - The media-pages recipe tracks page elements instead of indices, so inserting
-  or removing a page stops and starts the right media.
+  or removing a page stops and starts the right media. It also keeps a page that
+  just left quiet when Linux WebKit restarts its sound. If you copied
+  `media.ts`, copy it again.
 
 ### Changed — observable behaviour
 
