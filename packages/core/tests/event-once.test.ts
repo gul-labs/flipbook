@@ -159,6 +159,33 @@ describe('EventObject.once', () => {
     expect(seen).toEqual([1, 2, 3]);
   });
 
+  test('fires once when an earlier listener emits the same event again', () => {
+    // The outer dispatch runs a snapshot of the list, so it still holds the
+    // wrapper that the nested dispatch has already fired and detached.
+    const book = new Emitter();
+    const seen: number[] = [];
+
+    book.on('flip', (e) => {
+      if (e.data.page === 1) book.emit('flip', snap(2));
+    });
+    book.once('flip', (e) => seen.push(e.data.page));
+
+    book.emit('flip', snap(1));
+
+    expect(seen).toEqual([2]);
+  });
+
+  test('the same callback registered twice with once runs twice', () => {
+    // One-shot is per registration, not per callback.
+    const book = new Emitter();
+    const callback = vi.fn();
+    book.once('flip', callback);
+    book.once('flip', callback);
+    book.emit('flip', snap(1));
+    book.emit('flip', snap(2));
+    expect(callback).toHaveBeenCalledTimes(2);
+  });
+
   test('off(event) with no callback still removes once listeners', () => {
     const book = new Emitter();
     const fn = vi.fn();

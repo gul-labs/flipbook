@@ -324,6 +324,10 @@ describe('consumer: DOM hooks', () => {
 
     expect(book.getPageElement(-1)).toBeNull();
     expect(book.getPageElement(99)).toBeNull();
+    expect(book.getPageElement(3)).toBeNull();
+    // Not a leaf index at all. Both pass a plain range check.
+    expect(book.getPageElement(Number.NaN)).toBeNull();
+    expect(book.getPageElement(0.5)).toBeNull();
 
     destroy();
   });

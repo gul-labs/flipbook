@@ -272,6 +272,45 @@ describe('I11 only the pointer that started the gesture drives it', () => {
   });
 });
 
+describe('only the primary button turns the page', () => {
+  const MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)';
+  const WINDOWS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+
+  /** Click-turn page 0 with this press; report where the book ends up. */
+  function pressed(init: PointerEventInit, userAgent = WINDOWS): number {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue(userAgent);
+    const { book: app } = book({ pageCount: 4, flippingTime: 0 });
+    const rect = app.getBoundsRect();
+    const where = { clientX: rect.left + rect.width - 20, clientY: rect.top + 150 };
+    pointer('pointerdown', app.getBlockElement(), { ...where, ...init });
+    pointer('pointerup', app.getBlockElement(), { ...where, ...init });
+    return app.getCurrentPageIndex();
+  }
+
+  test.each([
+    ['right mouse button', { button: 2 }],
+    ['middle mouse button', { button: 1 }],
+    ['pen barrel button', { button: 2, pointerType: 'pen' }],
+    ['pen eraser', { button: 5, pointerType: 'pen' }],
+  ])('%s: does not', (_, init) => {
+    expect(pressed(init)).toBe(0);
+  });
+
+  test('Control + primary opens the context menu on a Mac, and is a click elsewhere', () => {
+    expect(pressed({ ctrlKey: true }, MAC)).toBe(0);
+    expect(pressed({ ctrlKey: true }, WINDOWS)).toBe(1);
+  });
+
+  test.each([
+    ['mouse', {}],
+    ['pen tip', { pointerType: 'pen' }],
+    ['finger', { pointerType: 'touch' }],
+    ['mouse with Shift held', { shiftKey: true }],
+  ])('%s: does', (_, init) => {
+    expect(pressed(init, MAC)).toBe(1);
+  });
+});
+
 describe('I19 hovering an interactive target does not fold the corner over it', () => {
   test('a link in the page corner is not covered by the hover fold', () => {
     const { book: app, pages } = book({ pageCount: 4, flippingTime: 0 });

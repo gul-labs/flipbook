@@ -22,7 +22,8 @@ import { useState } from 'react';
 import HTMLFlipBook, { type BookSnapshot } from '@gullabs/react-flipbook';
 
 export function Book() {
-  // Seed from onLoaded. onPageChange fires only for real turns, never on mount.
+  // Seed from onLoaded. Without `page`, onPageChange fires only for real turns,
+  // never on mount.
   const [book, setBook] = useState<{ page: number; pageCount: number } | null>(null);
   const sync = (s: BookSnapshot) => setBook({ page: s.page, pageCount: s.pageCount });
 
@@ -46,18 +47,20 @@ export function Book() {
 
 ## First-hour rules
 
-1. **`onLoaded` for the initial counter** — `onPageChange` / core `flip` do not
-   fire on mount (only when the page index actually changes).
+1. **`onLoaded` for the initial counter** — `onPageChange` / core `flip` fire
+   only when the page index changes, so a book that opens at its first page or
+   at `initialPage` does not call them. A controlled `page` elsewhere calls
+   `onPageChange` once, after `onLoaded`.
 2. **Style an inner wrapper**, not the leaf root. The engine writes position,
    size, clip, and paper onto the root every draw.
 3. **Controlled `page` needs `onPageChange`** — otherwise the engine turns and
    your prop snaps it back (a locked book).
 4. **Do not drive `initialPage` from live URL state** — it is a remount key.
    Freeze the deep link at mount, or use controlled `page`.
-5. **Keep page-child identity stable across `onTurnProgress`.** Memoize the
-   page elements. A parent that rebuilds them on every progress tick tears the
-   book down mid-curl. Put the scrubber thumb in a sibling, not in the page
-   children.
+5. **Keep page DOM nodes stable across `onTurnProgress`.** Keep `key`s and
+   page component types the same between renders. A parent that remounts the
+   pages on a progress tick tears the book down mid-curl. Put the scrubber thumb
+   in a sibling, not in the page children.
 
 ## Common props and events
 

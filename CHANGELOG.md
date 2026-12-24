@@ -4,6 +4,107 @@ All notable changes to this monorepo will be documented in this file.
 
 ## Unreleased
 
+### Fixed — core: turns, page swaps and jumps
+
+- **Releasing a drag or leaving a hover corner no longer finishes a programmed turn.** A turn started during the gesture was force-finished and could later commit an extra page. It now runs to its end and turns once, also when the gesture is released as a swipe.
+- **Portrait jump back from a hard leaf.** The turn moved the leaf before the current one, so an unrelated page appeared mid-turn. It now moves the destination leaf.
+- **`read` listeners during a page swap.** A listener that called `destroy()` or loaded other pages from the `read` announced by `loadFromHTML` / `updateFromHtml` was overwritten by the outer swap. The listener now wins, and a turn it requests is refused.
+- **`flipToPage` during an instant jump** could move the book off the requested page. It is now refused like every other turn requested from inside the jump.
+- **A throwing `turnRejected` listener** during an instant jump left every later turn refused. Turns work again after the error.
+- **`turnToNextPage` / `turnToPrevPage` during an animated turn** judged the boundary before committing that turn, so they could refuse a possible turn or return `true` without moving. They now judge it afterwards.
+- **Events during a swap.** `loaded` and `pagesChanged` could describe a book that a listener had already replaced or destroyed. The payload is now read when it is sent, so `loaded` also reflects a page turn made in `ready`.
+- **Cleared book.** `canTurn('prev')` stayed `true` and `turnToPrevPage()` threw. There is now nowhere to turn.
+- **`once` listeners** could run twice when an earlier listener emitted the same event again. They run once.
+- **Drags inside a jump or a swap.** A drag started from a listener there slipped past the refusal and turned a further page. It is refused too.
+- **Overtaken swaps** announced `pagesChanged` twice, and a nested load made a later update announce `loaded` again.
+- **`getPageElement`** threw for `NaN` or a fractional index. It now returns `null`.
+
+### Fixed — React binding: controlled `page`, children and remounts
+
+- **`page` and `children` changing together** could refuse a page that the new list contains. When a shrinking list still contains `page`, the clamp is no longer sent to `onPageChange` and no longer overwrites your value.
+- **Setting `page` back to the page on screen** mid-turn let the old turn commit and overwrite the newer value. The turn is now abandoned.
+- **A `page` the book does not have** was reported on every render, which looped if you stored the rejection in state. It is reported once.
+- **Rotation and rebuilds** could leave a controlled book on another page or play a turn. The `page` is restored instantly, and hiding the book with `<Activity>` no longer loses the reader's place.
+- **Rebuilt engines** could leave the visible page `inert`. Links and controls on it work after a remount.
+- **Children.** Two mapped lists with the same keys clashed, removing every child left the old pages, and a page component that swapped its host element was not picked up. All three now follow the rendered children.
+- **Refs on pages.** A cleanup returned by your ref callback was not called, and a stable ref was detached and re-attached on re-renders. Both now behave as on any React element.
+- **`lazyRadius`.** A controlled jump could turn to a blank page, the window from a cover missed a leaf of the next spread, and a `data-density="hard"` page first loaded outside the window stayed soft.
+- **Changing `className` on a page** no longer strips the engine's classes. Hidden pages became visible and dropped into the layout, and no later turn repaired them.
+- **Turns requested during a page swap or a jump** are reported once through `onTurnRejected`; retrying from that callback overflowed the stack. A turn requested from inside `onTurnRejected` and refused again returns `false` without another report. `ref.turnToPage` returns `false` when the book does not show the page.
+- **`destroy()` from a callback during a page swap,** or from `onChangeOrientation` while the book is being built, threw. It now just destroys the book.
+- **A controlled book that gets its first pages late, or is emptied and refilled,** opens at `page`. `onReady` and `onLoaded` announce the first pages, already at `page`; a refill is announced by `onPagesChanged` only. `onPageChange` follows once if `page` is not where the book would have opened or, on a refill, if the book lands on another page than the one it was emptied at.
+- **`pageFlip().loadFromHTML()`** detached the React pages or made unmounting throw `NotFoundError`. The rendered children are loaded again.
+- **A `PageFlipError` thrown by your own handler** during `ref.turnToPage` / `flipToPage` or a controlled change was reported as a refused turn. It now reaches the caller.
+- **React 18.** Every page with a `ref` logged "`ref` is not a prop" in development, and a string ref crashed the book.
+- **Live region.** An inline `liveRegionText` announced on unrelated re-renders, and a controlled `page` could be announced before the book reached it. It announces the page the book is on.
+
+### Fixed — input
+
+- **A page's own click handlers hear mouse clicks.** The engine captured the
+  pointer on every press, and the browser sends a captured pointer's `click` to
+  the capturing element, so a word, image or hotspot with a handler never got
+  it, nor did a button with `respectInteractiveContent: false`. A press on a
+  page is now captured when it becomes a drag (more than 5 px, or leaving the
+  book).
+- **`respectInteractiveContent` covers controls it missed:** those inside an
+  open shadow root, image-map `<area href>`, and SVG links written with
+  `xlink:href`. `FLIPBOOK_INTERACTIVE_SELECTOR` changed accordingly.
+- **Dragging a scrollbar inside a page no longer turns the page.** Overlay
+  scrollbars cannot be detected.
+- **Only the primary button turns pages, for a pen too.** The barrel button and
+  the eraser did, and so did Control-click on a Mac, which opens the context
+  menu.
+
+### Fixed — rendering
+
+- **Hard pages in a right-to-left portrait book** turned about the wrong edge
+  and left the book blank during the turn. They now turn about the right edge,
+  the mirror image of left-to-right.
+- **Hard-page shadows** sat at the top of the block instead of the top of the
+  book when the block is taller than the book.
+- **The fold copy no longer competes with the page's form controls.** `name` is
+  removed from its `input`, `select`, `textarea`, `button` and `details`
+  elements: a copied radio unchecked the reader's, a copied open `<details>`
+  closed itself, and a surrounding `<form>` submitted fields twice.
+- **A book inside a page of another book** no longer lends the outer one its
+  shadow elements.
+
+### Fixed — loading and teardown
+
+- **A second `loadFromHTML`** on a loaded book left it empty: the old book, torn
+  down last, took the pages and the host's size with it. Two books on one host
+  no longer strip or keep each other's host styles.
+- **`destroy()` puts pages back where they were in your markup**, also after a
+  reload in another order. Pages created in script come back in the
+  order they were first loaded. They came back reversed or shuffled. Markup you
+  move or remove meanwhile, or a partial `updateFromHtml`, can still change where
+  a page lands.
+- **Two books on one host.** Destroying the newer one gives the older one its
+  size and touch-scroll lock back.
+- **A page handed back** no longer keeps its old engine in memory.
+- **Loads under Trusted Types** (`require-trusted-types-for 'script'`). The
+  engine creates its elements without markup strings. The `RENDER_SETUP` error
+  code is no longer thrown and stays in the type.
+
+### Fixed — examples
+
+- The media-pages recipe tracks page elements instead of indices, so inserting
+  or removing a page stops and starts the right media. It also keeps a page that
+  just left quiet when Linux WebKit restarts its sound. If you copied
+  `media.ts`, copy it again.
+
+### Changed — observable behaviour
+
+- `onReady`, `onLoaded` and the first `onPagesChanged` of a controlled book report the spread that shows `page`; they reported the page the engine opened at (usually 0) before the jump. `onPageChange` still follows once when the two differ, after the opening jump instead of during it, so a turn requested from it is no longer refused. Keep counters up to date from `onPagesChanged` too: emptying the book now calls it.
+- On an empty book the React handle reports `notReady`, not `boundary`.
+- `flipToPage` returns `false` when called from inside an instant jump, no page number is judged there (`turnToPage` threw), and a turn requested from the `read` of a page swap is refused with `turnRejected` `superseded`.
+- `superseded` for a turn refused during a page swap arrives after `pagesChanged` / `loaded`, and its `landedOn` describes the new book (`0` when it is empty).
+- A press on a page is captured when it becomes a drag, not on `pointerdown`.
+- A `turnRejected` `boundary` from `turnToNextPage` / `turnToPrevPage` is sent after the jump's refusal window closes, so its listener may start a turn.
+- Spelling out the default of `hardCovers`, `initialPage` or `injectStyles` no longer remounts the React book.
+
+## 3.2.2
+
 ### Fixed — portrait fold copy and live-face order
 
 - **Media in the portrait clone.** A soft portrait turn replaces each cloned
@@ -132,6 +233,8 @@ All four existed since 3.0.
   failures look inconclusive or successful. It now closes on failure and sets
   a nonzero exit status.
 
+## 3.2.0
+
 ### Fixed — mobile branch adversarial audit
 
 - **Rotation during a turn:** wrapper geometry and the spread cursor now agree
@@ -201,6 +304,8 @@ destroyed engine. `cancelTurn` after unmount / destroy-without-unmount stays
 - **Size.** F03+F05 plus reentrancy guards spent ~0.68 kB raw (63.38 → 64.07 kB).
   Ceilings raised 63.5→64.1 / 15.6→15.8 / 17.6→17.8 kB (correctness + public API,
   AGENTS.md §2).
+
+## 3.1.0
 
 ### Docs / package metadata (OSS polish)
 

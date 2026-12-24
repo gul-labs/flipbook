@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { FlippingState } from '@gullabs/flipbook-core';
 import type { Page } from '../src/Page/Page';
 import { makeHtmlBook } from './html-book-fixture';
-import { testRender, testPage } from './engine-access';
+import { testFlip, testRender, testPage } from './engine-access';
 import type { Render } from '../src/Render/Render';
 
 /**
@@ -575,5 +575,59 @@ describe('a COMPLETED swipe lands on the right page in both readings', () => {
 
     ltr.destroy();
     rtl.destroy();
+  });
+});
+
+describe('a hard leaf in a right-to-left PORTRAIT book turns about its right edge', () => {
+  // The pixels are in `e2e/hard-turns.spec.ts`; this pins the transforms they
+  // come from. The visible leaf spans x 0..200 of a 200 px block, page 1 of 3
+  // is open, and the leaf is dragged 60 px in from its free edge.
+  type Leaf = { origin: string; x: number; angle: number };
+
+  function dragged(readingDirection: 'ltr' | 'rtl', turn: 'next' | 'prev'): Leaf[] {
+    const b = makeHtmlBook({ pageCount: 3, hostWidth: 200, flippingTime: 400, readingDirection });
+    for (const page of b.pages) page.dataset.density = 'hard';
+    b.book.updateFromHtml([...b.pages]);
+    b.book.turnToPage(1);
+
+    const fromLeft = (turn === 'prev') !== (readingDirection === 'rtl');
+    const x = (depth: number): number => (fromLeft ? depth : 200 - depth);
+    const flip = testFlip(b.book)!;
+    flip.fold({ x: x(6), y: 290 });
+    flip.fold({ x: x(66), y: 290 });
+    drawn(b);
+
+    const leaves = b.pages.map(({ style }): Leaf => {
+      const m = /translate3d\((-?[\d.]+)px.*rotateY\((-?[\d.]+)deg\)/.exec(style.transform);
+      return { origin: style.transformOrigin, x: Number(m?.[1]), angle: Number(m?.[2]) };
+    });
+    b.destroy();
+    return leaves;
+  }
+
+  test('forward: the page you are on leaves; the next one lies flat beneath it', () => {
+    const [, ltr, ltrNext] = dragged('ltr', 'next');
+    const [, rtl, rtlNext] = dragged('rtl', 'next');
+
+    expect(ltr).toMatchObject({ origin: '0px 0px', x: 0 });
+    // Still facing the reader, a sixth of the way round.
+    expect(360 - ltr!.angle).toBeGreaterThan(10);
+    expect(360 - ltr!.angle).toBeLessThan(90);
+
+    expect(rtl).toMatchObject({ origin: '200px 0px', x: 0 });
+    expect(rtl!.angle).toBeCloseTo(360 - ltr!.angle, 3);
+    for (const next of [ltrNext, rtlNext]) expect(next).toMatchObject({ x: 0, angle: 0 });
+  });
+
+  test('back: the previous page arrives; the one you are on does not move', () => {
+    const [ltr, ltrCurrent] = dragged('ltr', 'prev');
+    const [rtl, rtlCurrent] = dragged('rtl', 'prev');
+
+    expect(ltr).toMatchObject({ origin: '0px 0px', x: 0 });
+    expect(rtl).toMatchObject({ origin: '200px 0px', x: 0 });
+    expect(ltr!.angle).toBeLessThan(-90);
+    expect(rtl!.angle).toBeCloseTo(-ltr!.angle, 3);
+    // Drawn flat by `simpleDraw`: no transform at all.
+    for (const current of [ltrCurrent, rtlCurrent]) expect(current!.angle).toBeNaN();
   });
 });

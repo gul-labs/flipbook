@@ -12,7 +12,7 @@ import { afterEach, describe, expect, test } from 'vitest';
 import { PageDensity } from '@gullabs/flipbook-core';
 import { PageOrientation } from '../src/Page/Page';
 import { makeHtmlBook } from './html-book-fixture';
-import { testRender, testPage } from './engine-access';
+import { testFlip, testRender, testPage } from './engine-access';
 import { Page } from '../src/Page/Page';
 
 /* ------------------------------------------------------------------ *
@@ -178,5 +178,37 @@ describe('H6 — hard pages sit at rect.top, like every soft page', () => {
     page.draw(PageDensity.HARD);
 
     expect(effectiveTop(page.getElement().style.cssText)).toBe(0);
+  });
+});
+
+describe('H6 — the hard shadows sit at rect.top with the page that casts them', () => {
+  test.each([
+    { hostHeight: 460, top: 80 },
+    { hostHeight: 300, top: 0 },
+  ])('a turning cover in a $hostHeight px host: both shadows at $top px', ({ hostHeight, top }) => {
+    const { book: app, pages } = book({
+      pageCount: 4,
+      width: 200,
+      height: 300,
+      hostWidth: 520,
+      hostHeight,
+      hardCovers: true,
+      flippingTime: 400,
+    });
+    expect(testRender(app).getRect().top).toBe(top);
+
+    const flip = testFlip(app)!;
+    flip.fold({ x: 454, y: top + 290 });
+    flip.fold({ x: 380, y: top + 280 });
+    (testRender(app) as unknown as { drawFrame: () => void }).drawFrame();
+    expect(effectiveTop(pages[0]!.style.cssText)).toBe(top);
+
+    for (const name of ['stf__hardShadow', 'stf__hardInnerShadow']) {
+      const { style } = app.getBlockElement().querySelector<HTMLElement>(`.${name}`)!;
+      expect(style.display, name).toBe('block');
+      expect(effectiveTop(style.cssText), name).toBe(top);
+      // Beside the spine, one page tall: the fix moves the shadow, nothing else.
+      expect([style.left, style.height], name).toEqual(['260px', '300px']);
+    }
   });
 });

@@ -22,6 +22,8 @@
  *   module never starts sound, only resumes what a turn paused (WCAG 1.4.2).
  * - **Stray loops**: a decorative loop (no `controls`) that something else
  *   started is paused again on a hidden page or under reduced motion.
+ * - **Restarts**: anything that starts within a second of its page leaving the
+ *   screen is paused again. A platform can undo the pause.
  */
 import type { PageFlip } from '@gullabs/flipbook-core';
 
@@ -41,6 +43,12 @@ const EMBED_PAUSE: ReadonlyArray<[RegExp, string]> = [
   ],
   [/^https:\/\/player\.vimeo\.com$/, JSON.stringify({ method: 'pause' })],
 ];
+
+/**
+ * How long a page that left the screen is kept quiet, in ms. Restarts were
+ * measured up to 240 ms after the pause.
+ */
+const SETTLE_MS = 1000;
 
 /** `root` itself included: a page may BE the `<video>` or the `<iframe>`. */
 function within<T extends Element>(root: ParentNode, selector: string): T[] {
@@ -82,21 +90,28 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   const reducedMotion =
     typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  let shown = book.getVisiblePages();
+  // The leaves on screen, as ELEMENTS. An index names another page once pages
+  // are inserted or removed before it, and none at all once it is removed.
+  const visibleLeaves = (): HTMLElement[] =>
+    book
+      .getVisiblePages()
+      .map((i) => book.getPageElement(i))
+      .filter((el): el is HTMLElement => el !== null);
+
+  let shown = visibleLeaves();
   let turning = false;
   let turned = false;
   const pausedByTurn = new Set<HTMLMediaElement>();
-
-  const leaves = (indices: readonly number[]): HTMLElement[] =>
-    indices.map((i) => book.getPageElement(i)).filter((el): el is HTMLElement => el !== null);
+  /** When the page of each player last left the screen. */
+  const leftAt = new WeakMap<HTMLMediaElement, number>();
 
   // A decorative loop: no sound, and no controls for the reader to start it.
   const isDecorativeLoop = (media: HTMLMediaElement): boolean =>
     media.muted && media.loop && !media.controls;
 
-  const startLoops = (pages: readonly number[]): void => {
+  const startLoops = (leaves: readonly HTMLElement[]): void => {
     if (!autoplayMutedLoops || reducedMotion?.matches === true) return;
-    for (const leaf of leaves(pages)) {
+    for (const leaf of leaves) {
       for (const media of mediaIn(leaf)) {
         if (media.muted && media.loop && media.paused) {
           // Rejected when the platform refuses (Low Power Mode, a WebView that
@@ -112,7 +127,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
       if (turning) return;
       turning = true;
       turned = false;
-      for (const leaf of leaves(shown)) {
+      for (const leaf of shown) {
         for (const media of mediaIn(leaf)) {
           if (!media.paused && isAudible(media)) {
             media.pause();
@@ -139,11 +154,14 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
 
   const reconcile = (): void => {
     turned = true;
-    const now = book.getVisiblePages();
-    const left = shown.filter((i) => !now.includes(i));
-    const arrived = now.filter((i) => !shown.includes(i));
-    for (const leaf of leaves(left)) {
-      for (const media of mediaIn(leaf)) if (!media.paused) media.pause();
+    const now = visibleLeaves();
+    const left = shown.filter((leaf) => !now.includes(leaf));
+    const arrived = now.filter((leaf) => !shown.includes(leaf));
+    for (const leaf of left) {
+      for (const media of mediaIn(leaf)) {
+        leftAt.set(media, performance.now());
+        if (!media.paused) media.pause();
+      }
       pauseEmbeds(leaf);
     }
     shown = now;
@@ -161,14 +179,25 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   //
   // Media with sound or controls is left alone. The reader or a host button
   // may have started it, and a `play` event does not say who did.
+  const isOnScreen = (media: HTMLMediaElement): boolean =>
+    shown.some((leaf) => leaf.contains(media));
   const stopStrayLoop = (media: HTMLMediaElement): void => {
     // `autoplayMutedLoops: false` leaves starting loops to the host.
     if (!autoplayMutedLoops || media.paused || !isDecorativeLoop(media)) return;
-    const onScreen = leaves(shown).some((leaf) => leaf.contains(media));
-    if (!onScreen || reducedMotion?.matches === true) media.pause();
+    if (!isOnScreen(media) || reducedMotion?.matches === true) media.pause();
+  };
+  // The exception: just after its page left, a start is the platform undoing
+  // the pause. Linux WebKit does that to a stream whose audio was still coming
+  // up, and the reader would hear a page that is gone.
+  const stopRestart = (media: HTMLMediaElement): void => {
+    const left = leftAt.get(media);
+    if (left === undefined || performance.now() - left > SETTLE_MS) return;
+    if (!media.paused && !isOnScreen(media)) media.pause();
   };
   const onPlay = (event: Event): void => {
-    if (event.target instanceof HTMLMediaElement) stopStrayLoop(event.target);
+    if (!(event.target instanceof HTMLMediaElement)) return;
+    stopStrayLoop(event.target);
+    stopRestart(event.target);
   };
   const block = book.getBlockElement();
   // `play` does not bubble; capture sees it on every leaf in the block.

@@ -40,6 +40,16 @@ export class Flip {
   private turnGeneration = 0;
 
   /**
+   * How many turns, folds and jumps have begun. `UI` compares it across a
+   * gesture: one that began after the press is not the pointer's.
+   *
+   * Not `turnGeneration`, which a jump over a book at rest does not bump. If it
+   * did, `finishOutgoingTurn` would refuse a turn whose outgoing one had a
+   * `read` listener that jumps.
+   */
+  public begun = 0;
+
+  /**
    * Why the last turn was refused, for {@link PageFlip.requestTurn} to report.
    *
    * `boundary` — there is no spread that way — was the only refusal a relative
@@ -419,6 +429,7 @@ export class Flip {
       rect.height,
     );
     this.turnGeneration += 1;
+    this.begun += 1;
 
     return true;
   }
@@ -434,7 +445,16 @@ export class Flip {
     if (this.flippingPage !== null) return;
     if (this.calc === null) return;
     try {
-      this.flippingPage = this.app[GET_COLLECTION]().getFlippingPage(this.turnDirection);
+      const mover = this.app[GET_COLLECTION]().getFlippingPage(this.turnDirection);
+
+      // A hard leaf cannot be copied, so a BACK turn off one moves the leaf that
+      // lands instead. That is the destination, `bottomPage`; the collection can
+      // only name the previous leaf, which is the same one for a single step but
+      // an unrelated page for a jump.
+      this.flippingPage =
+        this.turnDirection === FlipDirection.BACK && mover.getCopyOwner() === null
+          ? this.bottomPage
+          : mover;
     } catch (err: unknown) {
       // The turn was already announced, so a failed copy (a detached leaf,
       // `DETACHED_PAGE`) has to hand the state back. Left alone the book sat
@@ -741,6 +761,13 @@ export class Flip {
       this.setState(FlippingState.READ);
       return;
     }
+
+    // A programmed turn is not the pointer's to settle. It can replace the fold
+    // while the finger is still down (an autoplay timer), or be chained from the
+    // `read` that `showCorner` announces just before it calls this. Settling it
+    // here force-finished it, and the leftover animation then committed one more
+    // page on top of the next turn.
+    if (this.state === FlippingState.FLIPPING) return;
 
     const pos = this.calc.getPosition();
     const rect = this.getBoundsRect();

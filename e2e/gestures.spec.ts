@@ -313,8 +313,10 @@ test.describe('tap zones', () => {
     await settle(page);
     expect((await engineSnapshot(page)).page).toBe(0);
 
-    // Top-right corner is inside isPointOnCorners.
-    await page.touchscreen.tap(box.x + box.width - 8, box.y + 8);
+    // Top-right corner is inside isPointOnCorners. Measured again: with some
+    // fonts the first tap wraps the status line above and moves the book down.
+    const now = await bookBox(page);
+    await page.touchscreen.tap(now.x + now.width - 8, now.y + 8);
     await expect(page.locator('body[data-page="1"]')).toBeAttached();
 
     const snap = await engineSnapshot(page);

@@ -94,15 +94,15 @@ Also: Pointer Events (one input path), `ResizeObserver` + `visualViewport`, `res
 
 Measured from the published artifacts, both terser-minified, zero runtime dependencies:
 
-|                                            | raw (min) |    gzip |  brotli |
-| ------------------------------------------ | --------: | ------: | ------: |
-| `page-flip@2.0.7` (upstream)               |   44.1 kB | 10.4 kB |  9.3 kB |
-| `@gullabs/flipbook-core` HTML engine (3.1) |   65.8 kB | 18.1 kB | 16.0 kB |
+|                                      | raw (min) |    gzip |  brotli |
+| ------------------------------------ | --------: | ------: | ------: |
+| `page-flip@2.0.7` (upstream)         |   44.1 kB | 10.4 kB |  9.3 kB |
+| `@gullabs/flipbook-core` HTML engine |   67.5 kB | 19.3 kB | 17.2 kB |
 
 Larger than upstream because of RTL, reduced motion, typed errors, validation,
 and the portrait back-curl fix. This is not a smaller drop-in replacement; it is
-a maintained one. CI ceilings on the packed HTML engine are **69 kB raw /
-16.8 kB brotli / 19 kB gzip** (see [`docs/QUALITY.md`](./docs/QUALITY.md)).
+a maintained one. CI ceilings on the packed HTML engine are **68 kB raw /
+17.2 kB brotli / 19.4 kB gzip** (see [`docs/QUALITY.md`](./docs/QUALITY.md)).
 
 Reproduce with `npm pack page-flip@2.0.7` and `pnpm build && pnpm size`.
 
@@ -146,8 +146,8 @@ import { useState } from 'react';
 import HTMLFlipBook, { type BookSnapshot } from '@gullabs/react-flipbook';
 
 export function Book() {
-  // Seed from onLoaded (real page + pageCount). onPageChange fires only for
-  // real turns, never on mount — so do not seed the counter from it alone.
+  // Seed from onLoaded (real page + pageCount). Without `page`, onPageChange
+  // fires only for real turns, never on mount, so do not seed from it alone.
   const [book, setBook] = useState<{ page: number; pageCount: number } | null>(null);
   const sync = (s: BookSnapshot) => setBook({ page: s.page, pageCount: s.pageCount });
 
@@ -346,10 +346,10 @@ and a snap-back does not synthesise `0`. Settle the scrubber on `flip` /
 contract — see [docs/KNOWN-LIMITATIONS.md](./docs/KNOWN-LIMITATIONS.md).
 
 **Stable page children.** `onTurnProgress` re-renders the parent. If that
-render builds a new element for each page, the binding treats the nodes as
-changed and rebuilds the book mid-curl. Memoize the page elements and keep
-per-frame chrome in a sibling, so the children `HTMLFlipBook` receives keep
-the same identity across progress ticks.
+render gives the pages new DOM nodes (a changed `key`, or a page component
+defined inside the parent), the binding treats the pages as changed and
+rebuilds the book mid-curl. Keep keys and component types stable, and keep
+per-frame chrome in a sibling.
 
 ```ts
 // Core
@@ -396,8 +396,9 @@ book.on('flip', () => {
   prop snaps it back. Controlled means both halves.
 - **`sizing: 'fixed'` plus authored bounds throws.** Under fixed, min/max
   derive from `width`/`height`; delete the bounds.
-- **Don't seed page state from `onPageChange`.** It fires only for real turns
-  — use `onLoaded`, which carries the resolved page and count.
+- **Don't seed page state from `onPageChange`.** Without `page` it
+  never fires on mount, and with it only when the book opens away from its
+  first page. Use `onLoaded`, which carries the resolved page and count.
 - **Don't feed `initialPage` from live URL state.** It is a remount key: a
   turn that writes the URL hands back a new `initialPage`, which rebuilds the
   engine at exactly animation end — a flicker on every turn. Freeze the deep

@@ -120,10 +120,17 @@ export type HTMLFlipBookProps = {
   height: number;
   className?: string;
   style?: CSSProperties;
+  /**
+   * One page per child. `null` and `false` among them hold their place as a
+   * blank page, so the pages after them keep their index. A component child must
+   * forward its ref to a host element.
+   */
   children?: ReactNode;
   /**
    * Controlled page index. Genuinely controlled: the binding re-asserts it when
-   * the ENGINE moves, so `page` without `onPageChange` is a locked book.
+   * the ENGINE moves, so `page` without `onPageChange` is a locked book. A book
+   * mounts already open at `page`. `onPageChange` reports that once, after
+   * `onLoaded`, unless it is where the book would have opened without `page`.
    */
   page?: number;
   /**
@@ -155,7 +162,10 @@ export type HTMLFlipBookProps = {
   controls?: 'auto' | 'visible' | 'none';
   /** Labels for the built-in controls. Localise these. */
   controlLabels?: { previous: string; next: string };
-  /** Mount only leaves within this many spreads of the current one. */
+  /**
+   * Mount only leaves within this many spreads of the current one, and of the
+   * controlled `page` while the book is turning to it.
+   */
   lazyRadius?: number;
   /** Accessible name for the book. */
   'aria-label'?: string;
@@ -167,6 +177,11 @@ export type HTMLFlipBookProps = {
   roleDescription?: string;
   /** When false, no live region is rendered. Default true. */
   liveRegion?: boolean;
+  /**
+   * Text announced after a turn commits. `page` is the first leaf on screen,
+   * never a page the book was asked for and has not reached. An inline function
+   * is fine: a new identity announces nothing by itself.
+   */
   liveRegionText?: LiveRegionTextFn;
   ref?: Ref<FlipBookHandle | null>;
 } & Omit<FlipOptions, 'width' | 'height'> &

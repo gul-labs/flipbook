@@ -173,6 +173,15 @@ function rethrowAsync(error: unknown): void {
 }
 
 /**
+ * E2's rule for errors collected while the rest of the work was finished: throw
+ * the FIRST, hand later ones to the host, and do nothing if there were none.
+ */
+export function throwFirst(errors: unknown[]): void {
+  for (let i = 1; i < errors.length; i += 1) rethrowAsync(errors[i]);
+  if (errors.length > 0) throw errors[0];
+}
+
+/**
  * A class implementing a basic event model
  */
 export abstract class EventObject {
@@ -240,7 +249,13 @@ export abstract class EventObject {
     callback: EventCallback<FlipbookEventMap[K]>,
   ): this;
   public once(eventName: string, callback: EventCallback): this {
+    let fired = false;
     const wrapper: OnceWrapper = (event) => {
+      // Detaching is not enough. `trigger` runs a snapshot of the list, so when
+      // an earlier listener emits the same event again, the nested dispatch
+      // fires this wrapper and the outer one still holds it.
+      if (fired) return;
+      fired = true;
       // BEFORE, deliberately — see the docblock.
       this.removeListener(eventName, wrapper);
       callback(event);
@@ -474,7 +489,6 @@ export abstract class EventObject {
       return;
     }
 
-    for (let i = 1; i < errors.length; i += 1) rethrowAsync(errors[i]);
-    throw errors[0];
+    throwFirst(errors);
   }
 }

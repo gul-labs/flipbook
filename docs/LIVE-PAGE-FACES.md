@@ -96,7 +96,9 @@ The lookup returns **two** elements while a portrait curl is up: the original
 and the clone (`data-stf-clone`), because the clone is in the same container.
 When `flip` or `read` fires — a completed turn or `cancelTurn()` — the count
 is one: a settling turn drops its copy before it commits.
-The engine does not rewrite attributes on clone descendants, so a toggle set
+Apart from media and the `name` of form controls and `<details>` (removed so the
+copy joins no radio group, `<details>` group or form), the engine does not
+rewrite attributes on clone descendants, so a toggle set
 after the copy survives until the clone is removed.
 
 `changeState` emits `user_fold` or `flipping` **before** the clone is inserted,

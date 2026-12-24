@@ -254,3 +254,73 @@ test('a page that IS the video gets the same loop rules', async ({ page }) => {
   await goTo(page, 0);
   await expect.poll(paused).toBe(true);
 });
+
+test('a page inserted before the current one: playback follows the pages, not their numbers', async ({
+  page,
+}) => {
+  await open(page);
+  await startClip(page);
+
+  // The book stays on index 2, which now shows the leaf that was at 1.
+  await page.evaluate(() => {
+    const { book } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const added = document.createElement('div');
+    added.className = 'page';
+    book.updateFromHtml([added, ...document.querySelectorAll<HTMLElement>('.page')]);
+  });
+
+  // Polled from here, not once per animation frame in the page: on a busy
+  // runner WebKit can go long without one. A failure names both players.
+  const paused = (): Promise<{ clip: boolean; loop: boolean }> =>
+    page.evaluate(() => {
+      const { clip, loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+      return { clip: clip.paused, loop: loop.paused };
+    });
+  await expect.poll(paused, { timeout: 10_000 }).toEqual({ clip: true, loop: false });
+});
+
+test("a clip the platform restarts as its page leaves stays quiet; a later start is the host's", async ({
+  page,
+}) => {
+  await open(page);
+  await startClip(page);
+
+  // Linux WebKit starts a stream again, unasked, up to 240 ms after `pause()`
+  // when its audio was still coming up. Done by hand here, for every browser.
+  const played = await page.evaluate(async () => {
+    const { book, clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const next = (type: string): Promise<unknown> =>
+      new Promise((resolve) => clip.addEventListener(type, resolve, { once: true }));
+    const stopped = next('pause');
+    book.turnToPage(0);
+    await stopped;
+    const restarted = next('play');
+    clip.play().catch(() => {});
+    await restarted;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return !clip.paused;
+  });
+  expect(played).toBe(false);
+
+  await page.waitForTimeout(1000);
+  const playedLater = await page.evaluate(async () => {
+    const { clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    await clip.play();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return !clip.paused;
+  });
+  expect(playedLater).toBe(true);
+});
+
+test('the current page is taken out of the book: its sound stops', async ({ page }) => {
+  await open(page);
+  await startClip(page);
+
+  const paused = await page.evaluate(() => {
+    const { book, clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const pages = [...document.querySelectorAll<HTMLElement>('.page')];
+    book.updateFromHtml(pages.filter((leaf) => !leaf.contains(clip)));
+    return clip.paused;
+  });
+  expect(paused).toBe(true);
+});

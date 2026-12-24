@@ -17,6 +17,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | Section                  | May reopen locked surface?          |
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
+| Known defects            | FB-D1 only                          |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -42,6 +43,59 @@ Rejected / never: TRIAGED-BACKLOG §5.
       documented. (2026-09-27)
 - [x] **FB-H5** Scrubber contract cross-linked: `turnProgress` silence on
       instant/reduced-motion; settle via `flip` / `changeState`. (2026-09-27)
+
+---
+
+## Known defects, not fixed (audit 2026-12-23)
+
+Each was reproduced with an executed probe. They are open because the fix needs
+a design decision, or is riskier than the defect.
+
+- [ ] **FB-D1 Odd page count with `hardCovers`, landscape: the lone inner page
+      changes sides.** Five pages lay out as `[0], [1,2], [3], [4]` (contract
+      B2, locked). Turning forward to `[3]` lays page 3 on the left; at commit
+      it rests on the right (`PageCollection.showSpread`). Resting it on the
+      left would make the turn back from `[4]` jump instead, because a real book
+      has a blank page there. Needs an owner decision on the layout. Workaround:
+      give a hard-cover book an even page count.
+- [ ] **FB-D2 A parked mouse peel sets the direction of a touch drag**
+      (`Flip.fold` reuses the existing `calc`). Seen with synthetic events only;
+      confirm on a hybrid device before changing the drag path.
+- [ ] **FB-D3 Listeners share one event payload** (`EventObject`): a handler
+      that mutates `e.data.visiblePages` changes what the next handler sees.
+      Copy the array first.
+- [ ] **FB-D4 `updateSettings({ hardCovers: undefined })` from plain JS** is not
+      refused, and the next `updateFromHtml` builds a book without covers.
+      TypeScript rejects it and the React binding strips it.
+- [ ] **FB-D5 DOM order after `updateFromHtml`** (`UI.updateItems`): kept pages
+      stay where they are and new ones are appended, so Tab and screen-reader
+      order can differ from page order in a vanilla book after an insert or
+      reorder. Moving a page would reload any iframe in it.
+- [ ] **FB-D6 The portrait fold copy loses scroll offset, `<select>` choice and
+      CSS animation progress** (`Page.newTemporaryCopy`). The page itself keeps
+      them; only the moving copy differs, for the length of the turn.
+- [ ] **FB-D7 Books inside a shadow root or an iframe** get no injected styles
+      (`ensureFlipbookStyles` writes to `document.head`). Ship
+      `@gullabs/flipbook-core/style.css` into that root and pass
+      `injectStyles: false`. In an iframe, `respectInteractiveContent` also does
+      not recognise controls (`instanceof` across documents).
+- [ ] **FB-D8 `lazyRadius` with component pages: a second quick turn is
+      cancelled.** The placeholder is a `<div>`, so a component page remounts
+      when the window moves, which reloads the pages. Children that are plain host
+      elements (`<div>`, `<section>`) are not affected.
+- [ ] **FB-D9 A load started by a page's own `connectedCallback`** while the
+      engine adopts the pages (`UI` constructor and `updateItems` loops) can
+      leave a page outside the book, or old pages beside new ones, when it
+      reuses the same page elements or interrupts `updateFromHtml`. The loops
+      need to stop once the load is superseded. Start such a load from an engine
+      event or a timer instead.
+- [ ] **FB-D10 A React remount keeps the old host size.** Changing `hardCovers`
+      and `style` in the same render on an `autoSize={false}` book restores the
+      size saved by the old engine (`UI.destroy`) after React wrote the new one.
+      Change `style` in a later render.
+- [ ] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
+      `loadFromHTML`** makes `UI.update` throw `DESTROYED`. The React binding is
+      not affected.
 
 ---
 

@@ -35,6 +35,7 @@ export type PageFlipErrorCode =
   | 'DEGENERATE_SEGMENT'
   | 'FLIP_SETUP'
   | 'INVALID_SPREAD'
+  // no longer thrown; kept so an exhaustive `switch` still compiles
   | 'RENDER_SETUP'
   | 'PAGE_FLIP';
 

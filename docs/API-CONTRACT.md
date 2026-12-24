@@ -307,7 +307,9 @@ the record of what the lock required; do not re-open as open work.
   during the dispatch, the jump stops without effect and without error — the
   book it was asked about no longer exists, and that teardown was the
   caller's own listener acting on newer information. Both re-entry cases get
-  revert-proven tests.
+  revert-proven tests. Collection swaps (`loadFromHTML` / `updateFromHtml`)
+  hold the same barrier over the `read` they announce, so a turn requested from
+  that listener is refused.
 - **B4 — CLOSED AT HEAD (Codex signoff #5, verified).** The false `forwardRef`
   warning is already removed, and a child whose ref slot is still null after
   commit gets a precise `DETACHED_PAGE` throw naming the index — louder and

@@ -96,8 +96,8 @@ does.
 
   What the numbers actually are: the spec (§5) says **≤ 35 kB minified** and
   that target is **retired** (upstream itself is 44 kB). The packed HTML engine
-  ceilings are **69 kB raw / 16.8 kB brotli / 19.0 kB gzip** (2026-09-28,
-  owner-approved for the portrait-clone media hardening), set with headroom for a real
+  ceilings are **68 kB raw / 17.2 kB brotli / 19.4 kB gzip** (2026-12-23,
+  owner-approved for the audit's correctness fixes), set with headroom for a real
   feature rather than pinned to wherever the code happened to sit. Closing the
   35 kB number would mean removing features (RTL, a11y, the index and null
   guards), not shaving identifiers. See `docs/QUALITY.md`.
@@ -318,12 +318,12 @@ Upstream import points are tagged: `upstream-page-flip-2.0.7`, `upstream-react-p
 ## Commands
 
 ```bash
-pnpm install            # pnpm 12.29.0; develop on Node 26 (.nvmrc); published engines >=22.18.0
+pnpm install            # pnpm 12.30.1; develop on Node 26 (.nvmrc); published engines >=22.18.0
 pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
 pnpm lint               # eslint flat config, repo-wide
-pnpm size               # size-limit on the packed html engine (69 kB raw / 16.8 kB brotli / 19 kB gzip)
+pnpm size               # size-limit on the packed html engine (68 kB raw / 17.2 kB brotli / 19.4 kB gzip)
 pnpm lint:canary        # proves each ESLint plugin still reports (part of quality:ci)
 node ./scripts/check-isolated-types.mjs   # pnpm-isolated consumer type fixture
 ```
@@ -486,15 +486,16 @@ tears the book down mid-animation.
 
 ## Known gaps in the current state
 
-- **Bundle size.** The packed HTML engine after the portrait-clone media
-  hardening is **68.329 kB raw / 16.712 kB brotli / 18.937 kB gzip** against
-  owner-approved ceilings of **69 / 16.8 / 19.0 kB** (2026-09-28). The
+- **Bundle size.** The packed HTML engine after the 2026-12-23 audit is
+  **67.54 kB raw / 17.16 kB brotli / 19.26 kB gzip** (size-limit) against
+  owner-approved ceilings of **68 / 17.2 / 19.4 kB** (2026-12-23). On
+  2026-09-28 it was 68.329 / 16.712 / 18.937 against 69 / 16.8 / 19.0. The
   2026-09-27 snapshot measured 67.058 / 16.339 / 18.493 against 68 / 16.5 /
   18.6. The 2026-09-08 audit measured 65.846 /
   16.018 / 18.127 against 66 / 16.1 / 18.2. The earlier f91a654 measurement was inaccurate. An
-  agent may not raise ceilings without cause (AGENTS.md §2). These compressed
-  byte counts use Node zlib defaults; size-limit reports 18.88 kB gzip with its
-  compression settings. Re-measure with
+  agent may not raise ceilings without cause (AGENTS.md §2). The older
+  compressed byte counts use Node zlib defaults, which differ from size-limit's
+  by about 0.06 kB gzip. Re-measure with
   `pnpm size` before quoting these. The §5 target of 35 kB minified is
   **retired**: upstream `page-flip@2.0.7` is itself 44,058 B minified (measured
   from its published tarball), so that target asked this fork to be ~20% smaller
@@ -503,8 +504,8 @@ tears the book down mid-animation.
   for the policy: dead code always goes, working code never goes to buy bytes,
   and a correctness fix may spend the headroom **and say so**.
 - **Dependency holds live in `docs/DEPENDENCIES.md`**, each with its reason,
-  evidence and what lifts it; recheck them at every refresh. As of 2026-12-18:
-  TypeScript stays on 6.0.3 because typescript-eslint (8.76.0) supports only
+  evidence and what lifts it; recheck them at every refresh. As of 2026-12-23:
+  TypeScript stays on 6.0.3 because typescript-eslint (8.77.0) supports only
   `<6.1.0` and aborts on TS 7 ("does not support TS 7.0", probed); `pnpm
 preflight` enforces the peer range, so do not bump TypeScript past it.
   ESLint is on 10 although eslint-plugin-react and eslint-plugin-jsx-a11y have
@@ -512,15 +513,14 @@ preflight` enforces the peer range, so do not bump TypeScript past it.
   `pnpm lint:canary` proves every plugin still reports. Keep
   `settings.react.version` explicit in `eslint.config.mjs`; `'detect'` crashes
   under ESLint 10.
-- **pnpm 12.29.0** (`packageManager`), with settings only in
+- **pnpm 12.30.1** (`packageManager`), with settings only in
   `pnpm-workspace.yaml`. `minimumReleaseAge: 1440` is explicit, so it is strict:
   nothing published in the last 24 hours can enter the lockfile, and a
   just-released dependency has to wait. The lockfile has two YAML documents
   (the first locks pnpm itself); `scripts/audit.mjs` handles both.
 - **Publishing uses npm trusted publishing (OIDC), with no token.** Each
-  package needs a trusted publisher configured on npmjs.com first, which
-  `RELEASING.md` records as not yet confirmed; a published version must carry
-  provenance, and the Release workflow checks that after publishing.
+  package needs a trusted publisher configured on npmjs.com; both have one
+  (evidence in `RELEASING.md`). A published version must carry provenance, and the Release workflow checks that after publishing.
 
 ## Deferred design work
 

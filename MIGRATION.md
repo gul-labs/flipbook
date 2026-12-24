@@ -219,9 +219,10 @@ with `isDestroyed()`.
 
 `turnToPage` / `turnToNextPage` / `turnToPrevPage` on a book mid-animation
 **finish the running turn first**, then jump — a deep-link during a curl can no
-longer land between states. A turn superseded this way emits one
-`turnRejected` with `reason: 'superseded'`. Re-entrant turns started from
-inside your own handlers during the jump are refused silently (`false`).
+longer land between states. The committed turn is not reported as rejected.
+Turns started from inside your own handlers during the jump are refused
+(`false` or no-op), and if any were, one `turnRejected` with
+`reason: 'superseded'` follows.
 
 ### `clear()` emits
 
@@ -351,7 +352,25 @@ Handler renames (all receive payloads directly, no `.data`):
   `onPageChange` for the turn it interrupts (only for the page the book lands
   on), so your state never steps back to a page you moved past; and a turn the
   engine abandons (a live resize, `cancelTurn()`) is re-issued because the
-  prop is the source of truth.
+  prop is the source of truth. Releases after 3.2.2 add: setting `page` back to
+  the page on screen mid-turn abandons the turn. `onReady` and `onLoaded` report
+  the spread that shows `page`, not the page the engine opened at. If the two differ,
+  one `onPageChange` follows, as before. A `page` the book does not
+  have is reported through `onTurnRejected` once, not on every render.
+- **Opening, emptying and refilling.** The first pages a book gets are announced
+  by `onReady`, `onLoaded` and `onPagesChanged`, in that order. A book mounted
+  without pages announces nothing until they arrive. Of the three, any later
+  change of the children calls only `onPagesChanged`, including emptying the
+  book and refilling it, so keep a page counter up to date from there as well as from
+  `onLoaded`. A refilled book opens at `page`, or at `initialPage` if it is
+  uncontrolled. `onPageChange` follows only if a controlled book lands on
+  another page than the one it was emptied at. `onReady` and `onLoaded` come
+  again only with a new engine: after a remount prop changes, or when
+  `<Activity>` shows the book again.
+- **Children are pages, by position.** `null`, `undefined` and booleans in the
+  list hold their place as a blank page, so a page's index does not depend on
+  its neighbours; filter them out if you do not want the blank. Removing every
+  child empties the book (`onPagesChanged` with `pageCount: 0`).
 - **`usePageFlip()`** is the uncontrolled hook: spread `bookProps` onto the
   component (never pass `page={book.page}` alongside it). It returns `page`,
   `pageCount`, `orientation`, `visiblePages`, `canGoNext`, `canGoPrev`,
@@ -362,7 +381,11 @@ Handler renames (all receive payloads directly, no `.data`):
   `null` before mount, after unmount, and after `destroy()`). Handle actions
   are deliberately forgiving where the engine throws: before mount / after
   unmount they no-op or return `false`, because effects that fire early are
-  normal code.
+  normal code. A turn you ask for from inside `onTurnRejected` and that is
+  refused again only returns `false`; it is not reported a second time.
+- **The children own the pages.** Pages you load through `pageFlip()` with
+  `loadFromHTML()` are replaced by the rendered children, whose elements React
+  creates anew, so state inside them is lost. Change the children instead.
 - **`ref.current.destroy()`** tears the engine down while the component stays
   mounted. The portal drops, Next/Prev become `aria-disabled`, and further
   turns report `onTurnRejected({ code: 'DESTROYED' })` — not `NOT_LOADED`
@@ -375,7 +398,9 @@ Handler renames (all receive payloads directly, no `.data`):
   `false` if you ship your own labeled controls. `controls` is
   `'auto'` (skip-link) | `'visible'` | `'none'`, with `controlLabels` for i18n.
 - The binding remounts the engine when `hardCovers`, `initialPage` or
-  `injectStyles` change; everything else updates live.
+  `injectStyles` change; everything else updates live. Such a change opens at
+  `initialPage` (or the controlled `page`). Hiding and showing the book with
+  React's `<Activity>` rebuilds the engine too, but keeps the reader's page.
 - `react` is a **peer dependency** (`>=18`), and the shipped types survive
   pnpm's isolated `node_modules`.
 

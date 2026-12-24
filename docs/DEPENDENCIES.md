@@ -2,11 +2,11 @@
 
 The package-manager settings, supply-chain rules, and every dependency held
 below its latest release, with the reason and what would lift the hold. Recheck
-this list at every dependency refresh. Last refresh: 2026-12-17; holds rechecked 2026-12-18.
+this list at every dependency refresh. Last refresh and hold recheck: 2026-12-23.
 
 ## Toolchain
 
-- **pnpm 12** (`packageManager` in the root `package.json`, currently 12.29.0).
+- **pnpm 12** (`packageManager` in the root `package.json`, currently 12.30.1).
   pnpm settings live only in `pnpm-workspace.yaml`: pnpm 11+ ignores the `pnpm`
   field in `package.json`, reads `.npmrc` only for registry and auth, and pnpm
   12 rejects unknown workspace keys. Build scripts are allowed through
@@ -31,10 +31,9 @@ this list at every dependency refresh. Last refresh: 2026-12-17; holds rechecked
 
 ## Holds
 
-| Package                    | Held at | Latest | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Lift when                                              |
-| -------------------------- | ------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `typescript`               | 6.0.3   | 7.1.2  | Known to break, not just out of range. typescript-eslint 8.76.0 (latest, rechecked 2026-12-18) declares `typescript: <6.1.0`, and TypeScript 7's `require('typescript')` exports only `version` and `versionMajorMinor`, no compiler API. Probed 2026-12-18 with 7.0.2 + typescript-eslint 8.76.0 + ESLint 10.17.0: the lint run aborts with "typescript-eslint does not support TS 7.0"; the same probe on 6.0.3 reports `no-floating-promises`. 7.1.2 was also under the 24-hour cooldown. `pnpm preflight` enforces the peer range. | A stable typescript-eslint declares TypeScript 7.      |
-| `next` (`examples/nextjs`) | 16.5.2  | 16.5.3 | 16.5.3 was published 2026-12-17 05:48 UTC, still under the 24-hour `minimumReleaseAge` when rechecked at 2026-12-18 01:18 UTC.                                                                                                                                                                                                                                                                                                                                                                                                         | The next refresh (eligible from 2026-12-18 05:49 UTC). |
+| Package      | Held at | Latest | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | Lift when                                         |
+| ------------ | ------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| `typescript` | 6.0.3   | 7.1.2  | Known to break, not just out of range. typescript-eslint 8.77.0 (latest, rechecked 2026-12-23) declares `typescript: <6.1.0`, and TypeScript 7's `require('typescript')` exports only `version` and `versionMajorMinor`, no compiler API. Probed 2026-12-18 with 7.0.2 + typescript-eslint 8.76.0 + ESLint 10.17.0: the lint run aborts with "typescript-eslint does not support TS 7.0"; the same probe on 6.0.3 reports `no-floating-promises`. `pnpm preflight` enforces the peer range. | A stable typescript-eslint declares TypeScript 7. |
 
 tsup 9 no longer injects `baseUrl` into its declaration build, so the old
 `ignoreDeprecations` workaround is gone from `tsconfig.base.json`.
@@ -47,7 +46,7 @@ reports them. ESLint stays on the latest release (10.17.0) under the owner's
 dependency standard (master-config `release-and-dependency-standard.md` §4a
 rule 1, 2026-12-17): a peer range that lags is not a hold when there is positive
 evidence that the combination works. The last 9.x (9.39.5) is deprecated on npm
-in any case. `eslint-plugin-react-hooks` 7.1.1 and typescript-eslint 8.76.0
+in any case. `eslint-plugin-react-hooks` 7.1.1 and typescript-eslint 8.77.0
 declare ESLint 10.
 
 **Evidence, kept current by the gate.** `pnpm lint:canary`
@@ -56,7 +55,7 @@ known violation per plugin through the real `eslint.config.mjs`, and fails
 unless each is reported by the expected rule: `react/jsx-no-leaked-render`,
 `react-hooks/rules-of-hooks`, `react-hooks/exhaustive-deps`,
 `jsx-a11y/alt-text` and the type-aware `@typescript-eslint/no-floating-promises`.
-Verified 2026-12-18 on ESLint 10.17.0 with the versions above: all five report.
+Verified 2026-12-23 on ESLint 10.17.0 with the versions above: all five report.
 The canary was shown to fail when any one of those rules is turned off, when the
 jsx-a11y rule set is removed, when type information is switched off, and when
 `settings.react.version` goes back to `'detect'`.

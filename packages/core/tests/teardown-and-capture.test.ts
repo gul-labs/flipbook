@@ -16,6 +16,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { PageFlip, PageFlipError, FlippingState } from '@gullabs/flipbook-core';
+import type { FlipOptions } from '@gullabs/flipbook-core';
 
 import { installPointerCaptureShims, makeHtmlBook, makePages } from './html-book-fixture';
 import { testCollection, testUI } from './engine-access';
@@ -397,6 +398,195 @@ describe('X6 destroy() hands the pages back where it found them', () => {
     expect(order(host)).toEqual(['before', 'page-0', 'page-1', 'page-2']);
     host.remove();
   });
+
+  // A page with no usable anchor: each of these came back reversed, or with one
+  // page out of place, and the next book built from that markup opened on it.
+  const settings = { width: 200, height: 300, sizing: 'fixed' } as const;
+
+  test('pages built in script and never attached come back in page order', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(makePages(4));
+
+    app.clear();
+    expect(order(host).slice(1)).toEqual(['page-0', 'page-1', 'page-2', 'page-3']);
+
+    app.destroy();
+    expect(order(host)).toEqual(['page-0', 'page-1', 'page-2', 'page-3']);
+    host.remove();
+  });
+
+  // Book order is the caller's to choose, and to change; the markup is not.
+  const bookOrder = (pages: HTMLElement[]): HTMLElement[] => [2, 0, 3, 1].map((i) => pages[i]!);
+
+  test('a reload in another order still gives back the original order', () => {
+    const { host, pages } = hostWithSurroundingMarkup(4);
+    const expected = order(host);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(pages);
+    app.loadFromHTML(bookOrder(pages));
+
+    app.destroy();
+    expect(order(host)).toEqual(expected);
+    host.remove();
+  });
+
+  for (const trailing of [true, false]) {
+    test(`a book in another order than the markup, ${trailing ? 'with' : 'without'} trailing markup`, () => {
+      const { host, after, pages } = hostWithSurroundingMarkup(4);
+      if (!trailing) after.remove();
+      const expected = order(host);
+      const app = new PageFlip(host, settings);
+      app.loadFromHTML(bookOrder(pages));
+
+      app.destroy();
+      expect(order(host)).toEqual(expected);
+      host.remove();
+    });
+  }
+
+  test('dropping a middle page and adding one at the end keeps the order', () => {
+    const { host, pages } = hostWithSurroundingMarkup(4);
+    const [p0, , p2, p3] = pages;
+    const [added] = makePages(5).slice(4);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(pages);
+    app.updateFromHtml([p0!, p2!, p3!, added!]);
+
+    app.destroy();
+
+    // The dropped page is the consumer's to place. The added one was never in
+    // the host, so it goes to its end; the rest keep their slots.
+    expect(order(host)).toEqual(['before', 'page-0', 'page-2', 'page-3', 'after', 'page-4']);
+    host.remove();
+  });
+
+  test('pages from different containers go back to their own', () => {
+    const host = document.createElement('div');
+    const [first, second] = [document.createElement('div'), document.createElement('div')];
+    document.body.append(host, first, second);
+    const pages = makePages(3);
+    first.append(pages[0]!, pages[1]!);
+    second.append(pages[2]!);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(pages);
+
+    app.destroy();
+
+    expect([order(first), order(second), order(host)]).toEqual([
+      ['page-0', 'page-1'],
+      ['page-2'],
+      [],
+    ]);
+    for (const el of [host, first, second]) el.remove();
+  });
+});
+
+/* ================================================================== *
+ * Two books on one host
+ * ================================================================== */
+
+describe('destroying the newer of two books on a host gives it back to the older', () => {
+  const host = (): HTMLElement => {
+    const el = document.createElement('div');
+    el.style.width = '50%';
+    document.body.appendChild(el);
+    return el;
+  };
+  const bookOn = (el: HTMLElement, options: Partial<FlipOptions>): PageFlip => {
+    const app = new PageFlip(el, { width: 200, height: 300, sizing: 'fixed', ...options });
+    app.loadFromHTML(makePages(2));
+    return app;
+  };
+  const stamps = ({ style, classList }: HTMLElement) => ({
+    minWidth: style.minWidth,
+    minHeight: style.minHeight,
+    width: style.width,
+    maxWidth: style.maxWidth,
+    locked: classList.contains('--lock-touch-scroll'),
+  });
+
+  for (const [name, older, newer] of [
+    ['autoSize on both', { allowTouchScroll: false }, { width: 400, height: 500 }],
+    ['autoSize on the newer', { allowTouchScroll: false, autoSize: false }, { width: 400 }],
+    ['the lock on the newer', {}, { width: 400, autoSize: false, allowTouchScroll: false }],
+  ] as const) {
+    test(name, () => {
+      const el = host();
+      const first = bookOn(el, older);
+      const alone = stamps(el);
+      const second = bookOn(el, newer);
+      expect(stamps(el), 'the second book changed nothing').not.toEqual(alone);
+
+      second.destroy();
+      expect(stamps(el)).toEqual(alone);
+      expect(el.classList.contains('stf__parent')).toBe(true);
+
+      first.destroy();
+      expect([el.getAttribute('style'), el.className]).toEqual(['width: 50%;', '']);
+      el.remove();
+    });
+  }
+
+  test('destroying the older one, or reloading, leaves a width the owner set since', () => {
+    const el = host();
+    const first = bookOn(el, { autoSize: false });
+    const second = bookOn(el, { width: 400, autoSize: false });
+    el.style.width = '70%';
+
+    first.destroy();
+    second.loadFromHTML(makePages(2));
+    expect([el.style.width, el.style.minWidth]).toEqual(['70%', '400px']);
+
+    second.destroy();
+    el.remove();
+  });
+});
+
+/* ================================================================== *
+ * A released page keeps no engine alive
+ * ================================================================== */
+
+describe('a page handed back does not keep its old engine alive', () => {
+  type Ref = { deref(): object | undefined };
+  // Neither Node's types nor `WeakRef` are in this package's program, and the
+  // engine must not start to compile against them. See `release-gates.test.ts`.
+  const { WeakRef } = globalThis as unknown as { WeakRef: new (target: object) => Ref };
+  const node = async <T>(specifier: string): Promise<T> =>
+    (await import(/* @vite-ignore */ specifier)) as T;
+
+  const exposeGc = async (): Promise<() => void> => {
+    const v8 = await node<{ setFlagsFromString(flags: string): void }>('node:v8');
+    const vm = await node<{ runInNewContext(code: string): unknown }>('node:vm');
+    v8.setFlagsFromString('--expose-gc');
+    return vm.runInNewContext('gc') as () => void;
+  };
+
+  /** Its own frame, so no local of it is still on the stack at the collection. */
+  const release = (pages: HTMLElement[], how: string): Ref => {
+    const host = document.createElement('div');
+    const app = new PageFlip(host, { width: 200, height: 300, sizing: 'fixed' });
+    app.loadFromHTML(pages);
+    // A page dropped by an update is let go then: `destroy()` never sees it.
+    if (how === 'an update, then destroy()') app.updateFromHtml(makePages(2));
+    app.destroy();
+    return new WeakRef(app);
+  };
+
+  for (const how of ['destroy()', 'an update, then destroy()']) {
+    test(`by ${how}`, async () => {
+      const pages = makePages(2);
+      const gc = await exposeGc();
+      const engine = release(pages, how);
+      for (let i = 0; i < 5 && engine.deref() !== undefined; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        gc();
+      }
+      expect(engine.deref()).toBeUndefined();
+      expect(pages).toHaveLength(2); // still held here
+    });
+  }
 });
 
 /* ================================================================== *

@@ -61,7 +61,7 @@ Public failures throw `PageFlipError` with a stable `code` and `kind`
 | `DEGENERATE_SEGMENT` | internal  | Geometry: a segment has zero length                     |
 | `FLIP_SETUP`         | internal  | Could not prepare flipping/bottom pages                 |
 | `INVALID_SPREAD`     | internal  | Spread index invalid during a turn                      |
-| `RENDER_SETUP`       | internal  | Shadow/DOM render setup failed                          |
+| `RENDER_SETUP`       | internal  | Reserved: no longer thrown                              |
 | `PAGE_FLIP`          | internal  | Generic / unspecified                                   |
 
 `flipNext` / `flipPrev` return `boolean` (`false` = did not start) and emit

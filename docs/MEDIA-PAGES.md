@@ -57,7 +57,7 @@ the copy already present; the copy then shows the frame from the hover.
 ## The recipe
 
 [`examples/media-pages/media.ts`](../examples/media-pages/media.ts) is the
-whole policy (about 190 lines, no dependencies). Copy it.
+whole policy (about 220 lines, no dependencies). Copy it.
 
 ```ts
 import { attachMediaPolicy } from './media';
@@ -73,7 +73,9 @@ It implements:
   pages. Muted loops keep running; the fold copy freezes their frame.
 - **Turn abandoned:** resume exactly what the turn paused.
 - **Page change:** pause everything on pages that left the screen (so a hidden
-  page stops decoding), including YouTube / Vimeo embeds via `postMessage`.
+  page stops decoding), including YouTube / Vimeo embeds via `postMessage`. It
+  compares the page elements, not their indices: after `updateFromHtml` inserts
+  or removes a page, the same index is another page.
 - **Arrival:** start `muted loop` media on pages that came on screen, unless the
   reader prefers reduced motion. The policy never starts sound; it only resumes what a turn paused.
 - **Stray loops:** pause a decorative loop (`muted loop`, no `controls`) that
@@ -83,8 +85,13 @@ It implements:
   loops yourself, pass `autoplayMutedLoops: false`; the policy then neither
   starts nor stops them, apart from pausing a page that leaves the screen.
 
-Media with sound or `controls` is not policed: a `play` event does not say
-whether the reader started it. If you feed such an element a `MediaStream`,
+- **Restarts:** pause again anything that starts within a second of its page
+  leaving the screen. Linux WebKit can restart a stream up to 240 ms after
+  `pause()` if its audio was still coming up, and the reader would hear a page
+  that is gone. To play sound from a page the reader just left, start it later.
+
+Otherwise, media with sound or `controls` is not policed: a `play` event does
+not say whether the reader started it. If you feed such an element a `MediaStream`,
 that same WebKit may start it, so set `srcObject` when the reader asks for it.
 
 React: attach it in `onReady` and detach on unmount
