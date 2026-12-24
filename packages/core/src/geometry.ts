@@ -4,6 +4,7 @@
 
 import type { PageRect, Point } from './BasicTypes';
 import { FlipDirection } from './Flip/enums';
+import { rotatePoint } from './Helper';
 
 export type CurlCorner = 'top' | 'bottom';
 
@@ -103,3 +104,44 @@ export function backCurlAppearsRight(
 
 export const FLIP_DIR_FORWARD = FlipDirection.FORWARD;
 export const FLIP_DIR_BACK = FlipDirection.BACK;
+
+/**
+ * `clip-path` for a fold: `points` of the page, seen from the box that is
+ * drawn at `position` and rotated by `angle` about `origin`. A BACK fold is
+ * mirrored in x, as `convertPageToGlobal` mirrors where the box is put.
+ */
+export function foldPolygon(
+  points: readonly (Point | null)[],
+  position: Point,
+  origin: Point,
+  angle: number,
+  direction: FlipDirection,
+): string {
+  const vertices: string[] = [];
+
+  for (const p of points) {
+    if (p === null) continue;
+
+    const x = direction === FlipDirection.BACK ? -p.x + position.x : p.x - position.x;
+    const g = rotatePoint({ x, y: p.y - position.y }, origin, angle);
+    vertices.push(`${g.x}px ${g.y}px`);
+  }
+
+  // U7. The polygon used to be built by appending `"x y, "` and then
+  // `slice(0, -2)`. With no non-null points in the area that leaves the
+  // literal string `polygon)` — invalid CSS, which the browser DROPS. A
+  // dropped `clip-path` is not "no fold": it is NO CLIP, so the flipping leaf
+  // paints as a full opaque rectangle across the spread for that frame. That
+  // is the worst available outcome, and it is the one with no guard.
+  //
+  // Fewer than three vertices cannot enclose any area, so the correct
+  // rendering of such a frame is nothing at all. The two alternatives were
+  // rejected: falling back to the page rect is the bug restated, and keeping
+  // the previous frame's clip leaves a fold hanging in a shape the state no
+  // longer describes (and needs per-page history to do it). A valid,
+  // zero-area polygon says exactly what is true — this leaf covers nothing
+  // this frame — with no state and no chance of the browser dropping it.
+  return vertices.length >= 3
+    ? `polygon( ${vertices.join(', ')})`
+    : 'polygon(0px 0px, 0px 0px, 0px 0px)';
+}

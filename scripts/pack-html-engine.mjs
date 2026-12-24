@@ -114,7 +114,12 @@ console.log(`html-engine.js ${files.join('+')} ${bytes} B (${(bytes / 1000).toFi
 // measured 68_329 B raw / 16_712 B brotli / 18_937 B gzip (Node zlib
 // defaults; size-limit: 18.88 kB gzip). Owner approved
 // 69 / 16.8 / 19.0 kB in the audit conversation.
-const RAW_ALARM_BYTES = 69_000;
+// 2026-12-23 audit (turn ownership, pointer capture on drag, scrollbars, RTL
+// hard leaves, host and leaf handover): 67.01 kB raw / 17.03 kB brotli /
+// 19.11 kB gzip by size-limit. Merging duplicated shadow and clip-path code
+// took about 1.4 kB off raw. Owner approved 68 / 17.2 / 19.4 kB: raw DOWN from
+// 69, transfer up for the fixes.
+const RAW_ALARM_BYTES = 68_000;
 
 if (bytes > RAW_ALARM_BYTES) {
   console.error(

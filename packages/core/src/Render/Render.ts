@@ -11,8 +11,8 @@ import type { Page } from '../Page/Page';
 import { PageDensity, PageOrientation } from '../Page/Page';
 import type { FlipSetting } from '../Settings';
 import { SizeMode } from '../Settings';
-import { convertPageToGlobal } from '../geometry';
-import { rotatePoint } from '../Helper';
+import { convertPageToGlobal, foldPolygon } from '../geometry';
+import { engineDiv, removeClass } from '../dom';
 import { PageFlipError } from '../errors';
 import { shouldDrawBottomPage } from './bottomPage';
 
@@ -115,11 +115,6 @@ function setZIndexIfChanged(el: HTMLElement, value: string): void {
   if (el.style.zIndex !== value) el.style.zIndex = value;
 }
 
-/** ClassList remove that no-ops when the class is already absent (B3.4). */
-function removeClass(el: HTMLElement, cls: string): void {
-  if (el.classList.contains(cls)) el.classList.remove(cls);
-}
-
 /**
  * Class responsible for rendering the book.
  *
@@ -136,10 +131,10 @@ export class Render {
   /** Parent HTML Element (the engine's `.stf__block`) */
   private readonly element: HTMLElement;
 
-  private outerShadow!: HTMLElement;
-  private innerShadow!: HTMLElement;
-  private hardShadow!: HTMLElement;
-  private hardInnerShadow!: HTMLElement;
+  private readonly outerShadow = engineDiv('outerShadow');
+  private readonly innerShadow = engineDiv('innerShadow');
+  private readonly hardShadow = engineDiv('hardShadow');
+  private readonly hardInnerShadow = engineDiv('hardInnerShadow');
 
   /** Left static book page */
   private leftPage: Page | null = null;
@@ -305,29 +300,11 @@ export class Render {
     // detect safari — never touch window at module scope; guard for Node/SSR
     this.safari = isSafariUserAgent();
 
-    this.createShadows();
+    this.attachShadows();
   }
 
-  private createShadows(): void {
-    this.element.insertAdjacentHTML(
-      'beforeend',
-      '<div class="stf__outerShadow"></div><div class="stf__innerShadow"></div>' +
-        '<div class="stf__hardShadow"></div><div class="stf__hardInnerShadow"></div>',
-    );
-
-    const outer = this.element.querySelector<HTMLElement>('.stf__outerShadow');
-    const inner = this.element.querySelector<HTMLElement>('.stf__innerShadow');
-    const hard = this.element.querySelector<HTMLElement>('.stf__hardShadow');
-    const hardInner = this.element.querySelector<HTMLElement>('.stf__hardInnerShadow');
-
-    if (!outer || !inner || !hard || !hardInner) {
-      throw new PageFlipError('Shadow setup failed', 'RENDER_SETUP');
-    }
-
-    this.outerShadow = outer;
-    this.innerShadow = inner;
-    this.hardShadow = hard;
-    this.hardInnerShadow = hardInner;
+  private attachShadows(): void {
+    this.element.append(this.outerShadow, this.innerShadow, this.hardShadow, this.hardInnerShadow);
   }
 
   /**
@@ -343,11 +320,7 @@ export class Render {
     // prior collection generation (same DOM node reused after updateFromHtml).
     this.bustPageDrawCaches();
 
-    const testShadow = this.element.querySelector('.stf__outerShadow');
-
-    if (!testShadow) {
-      this.createShadows();
-    }
+    if (this.outerShadow.parentNode !== this.element) this.attachShadows();
   }
 
   /**
@@ -1373,6 +1346,36 @@ export class Render {
   }
 
   /**
+   * Is this one visible leaf, bound on its RIGHT edge?
+   *
+   * The leaf stays where a left-bound one is, on the right half of the bounds
+   * rect, so nothing about its position says which edge the binding is on. A
+   * soft fold gets the answer from {@link getFoldRect}; a hard leaf does not
+   * fold, it swings, and needs the edge itself.
+   */
+  private isRightBoundLeaf(): boolean {
+    return (
+      this.orientation === Orientation.PORTRAIT && this.getSettings().readingDirection === 'rtl'
+    );
+  }
+
+  /** x of the line hard leaves turn about, in block coordinates. */
+  public getHardSpine(): number {
+    const rect = this.getRect();
+
+    return rect.left + rect.width / (this.isRightBoundLeaf() ? 1 : 2);
+  }
+
+  /**
+   * Does this hard leaf lie to the LEFT of the spine although it is a right
+   * page? True of the turning leaf of a right-bound portrait book: its place is
+   * the visible leaf, and there the spine is that leaf's right edge.
+   */
+  public hangsLeftOfSpine(page: Page): boolean {
+    return page === this.flippingPage && this.isRightBoundLeaf();
+  }
+
+  /**
    * Casting the coordinates of the corners of the rectangle in the coordinates relative to the window
    *
    * @param {RectPoints} rect - Coordinates of the corners of the rectangle relative to the work page
@@ -1392,191 +1395,135 @@ export class Render {
   }
 
   /**
-   * Draw inner shadow to the hard page
+   * Draw both shadows of the hard page: the outer one on the leaf underneath,
+   * the inner one on the turning leaf. They share one box beside the spine and
+   * always lie on opposite sides of it.
    */
-  private drawHardInnerShadow(shadow: Shadow): void {
+  private drawHardShadows(shadow: Shadow): void {
     const rect = this.getRect();
+    const { opacity } = shadow;
 
-    const progress = shadow.progress > 100 ? 200 - shadow.progress : shadow.progress;
+    const pastHalfway = shadow.progress > 100;
+    const progress = pastHalfway ? 200 - shadow.progress : shadow.progress;
+    const size = Math.min(((100 - progress) * (2.5 * rect.pageWidth)) / 100 + 20, rect.pageWidth);
+    const innerOnRight = (this.getDirection() === FlipDirection.FORWARD) === pastHalfway;
 
-    let innerShadowSize = ((100 - progress) * (2.5 * rect.pageWidth)) / 100 + 20;
-    if (innerShadowSize > rect.pageWidth) innerShadowSize = rect.pageWidth;
+    const css = (zIndex: number, background: string, onRight: boolean): string =>
+      `display:block;z-index:${this.getSettings().startZIndex + zIndex};` +
+      `width:${size}px;height:${rect.height}px;` +
+      `background:linear-gradient(${background} 5%,rgba(0,0,0,0) 100%);` +
+      // `top` for the reason `Page.drawHard` translates by it (H6): the book is
+      // centred in its block, and the shadow has to be centred with it.
+      `left:${this.getHardSpine()}px;top:${rect.top}px;transform-origin:0 0;` +
+      `transform:translate3d(0,0,0)${onRight ? '' : ' rotateY(180deg)'};`;
 
-    let newStyle =
-      `display:block;z-index:${this.getSettings().startZIndex + 5};` +
-      `width:${innerShadowSize}px;height:${rect.height}px;` +
-      `background:linear-gradient(to right,rgba(0,0,0,${(shadow.opacity * progress) / 100}) 5%,rgba(0,0,0,0) 100%);` +
-      `left:${rect.left + rect.width / 2}px;transform-origin:0 0;`;
-
-    newStyle +=
-      (this.getDirection() === FlipDirection.FORWARD && shadow.progress > 100) ||
-      (this.getDirection() === FlipDirection.BACK && shadow.progress <= 100)
-        ? 'transform:translate3d(0,0,0);'
-        : 'transform:translate3d(0,0,0) rotateY(180deg);';
-
-    this.hardInnerShadow.style.cssText = newStyle;
+    this.hardShadow.style.cssText = css(4, `to left,rgba(0,0,0,${opacity})`, !innerOnRight);
+    this.hardInnerShadow.style.cssText = css(
+      5,
+      `to right,rgba(0,0,0,${(opacity * progress) / 100})`,
+      innerOnRight,
+    );
   }
 
-  /**
-   * Draw outer shadow to the hard page
-   */
-  private drawHardOuterShadow(shadow: Shadow): void {
-    const rect = this.getRect();
-
-    const progress = shadow.progress > 100 ? 200 - shadow.progress : shadow.progress;
-
-    let shadowSize = ((100 - progress) * (2.5 * rect.pageWidth)) / 100 + 20;
-    if (shadowSize > rect.pageWidth) shadowSize = rect.pageWidth;
-
-    let newStyle =
-      `display:block;z-index:${this.getSettings().startZIndex + 4};` +
-      `width:${shadowSize}px;height:${rect.height}px;` +
-      `background:linear-gradient(to left,rgba(0,0,0,${shadow.opacity}) 5%,rgba(0,0,0,0) 100%);` +
-      `left:${rect.left + rect.width / 2}px;transform-origin:0 0;`;
-
-    newStyle +=
-      (this.getDirection() === FlipDirection.FORWARD && shadow.progress > 100) ||
-      (this.getDirection() === FlipDirection.BACK && shadow.progress <= 100)
-        ? 'transform:translate3d(0,0,0) rotateY(180deg);'
-        : 'transform:translate3d(0,0,0);';
-
-    this.hardShadow.style.cssText = newStyle;
-  }
-
-  /**
-   * Draw inner shadow to the soft page
-   */
+  /** Draw the inner shadow of a soft page */
   private drawInnerShadow(shadow: Shadow): void {
     const pageRect = this.pageRect;
     if (pageRect === null) return;
 
-    const rect = this.getRect();
+    const size = (shadow.width * 3) / 4;
+    const forward = this.getDirection() === FlipDirection.FORWARD;
+    const { opacity } = shadow;
 
-    const innerShadowSize = (shadow.width * 3) / 4;
-    const shadowTranslate = this.getDirection() === FlipDirection.FORWARD ? innerShadowSize : 0;
-
-    const shadowDirection = this.getDirection() === FlipDirection.FORWARD ? 'to left' : 'to right';
-
-    const shadowPos = this.convertPointToGlobal(shadow.pos);
-
-    const angle = shadow.angle + (3 * Math.PI) / 2;
-
-    const clip = [pageRect.topLeft, pageRect.topRight, pageRect.bottomRight, pageRect.bottomLeft];
-
-    let polygon = 'polygon( ';
-    for (const p of clip) {
-      let g =
-        this.getDirection() === FlipDirection.BACK
-          ? {
-              x: -p.x + shadow.pos.x,
-              y: p.y - shadow.pos.y,
-            }
-          : {
-              x: p.x - shadow.pos.x,
-              y: p.y - shadow.pos.y,
-            };
-
-      g = rotatePoint(g, { x: shadowTranslate, y: 100 }, angle);
-
-      polygon += `${g.x}px ${g.y}px, `;
-    }
-    polygon = polygon.slice(0, -2);
-    polygon += ')';
-
-    this.innerShadow.style.cssText =
-      `display:block;z-index:${this.getSettings().startZIndex + 10};` +
-      `width:${innerShadowSize}px;height:${rect.height * 2}px;` +
-      `background:linear-gradient(${shadowDirection},rgba(0,0,0,${shadow.opacity}) 5%,rgba(0,0,0,0.05) 15%,rgba(0,0,0,${shadow.opacity}) 35%,rgba(0,0,0,0) 100%);` +
-      `transform-origin:${shadowTranslate}px 100px;` +
-      `transform:translate3d(${shadowPos.x - shadowTranslate}px,${shadowPos.y - 100}px,0) rotate(${angle}rad);` +
-      `clip-path:${polygon};-webkit-clip-path:${polygon};`;
+    this.drawSoftShadow(
+      this.innerShadow,
+      shadow,
+      size,
+      forward ? size : 0,
+      `${forward ? 'to left' : 'to right'},rgba(0,0,0,${opacity}) 5%,rgba(0,0,0,0.05) 15%,rgba(0,0,0,${opacity}) 35%,rgba(0,0,0,0) 100%`,
+      [pageRect.topLeft, pageRect.topRight, pageRect.bottomRight, pageRect.bottomLeft],
+    );
   }
 
-  /**
-   * Draw outer shadow to the soft page
-   */
+  /** Draw the outer shadow of a soft page */
   private drawOuterShadow(shadow: Shadow): void {
-    const rect = this.getRect();
+    const { pageWidth, height } = this.getRect();
+    const forward = this.getDirection() === FlipDirection.FORWARD;
 
-    const shadowPos = this.convertPointToGlobal({ x: shadow.pos.x, y: shadow.pos.y });
+    this.drawSoftShadow(
+      this.outerShadow,
+      shadow,
+      shadow.width,
+      forward ? 0 : shadow.width,
+      `${forward ? 'to right' : 'to left'},rgba(0,0,0,${shadow.opacity}),rgba(0,0,0,0)`,
+      [
+        { x: 0, y: 0 },
+        { x: pageWidth, y: 0 },
+        { x: pageWidth, y: height },
+        { x: 0, y: height },
+      ],
+    );
+  }
 
+  /** A gradient strip along the fold line, clipped to `outline`. */
+  private drawSoftShadow(
+    element: HTMLElement,
+    shadow: Shadow,
+    width: number,
+    originX: number,
+    gradient: string,
+    outline: Point[],
+  ): void {
+    const pos = this.convertPointToGlobal(shadow.pos);
     const angle = shadow.angle + (3 * Math.PI) / 2;
-    const shadowTranslate = this.getDirection() === FlipDirection.BACK ? shadow.width : 0;
+    const origin = { x: originX, y: 100 };
+    const clip = foldPolygon(outline, shadow.pos, origin, angle, this.getDirection());
 
-    const shadowDirection = this.getDirection() === FlipDirection.FORWARD ? 'to right' : 'to left';
-
-    const clip = [
-      { x: 0, y: 0 },
-      { x: rect.pageWidth, y: 0 },
-      { x: rect.pageWidth, y: rect.height },
-      { x: 0, y: rect.height },
-    ];
-
-    let polygon = 'polygon( ';
-    for (const p of clip) {
-      let g =
-        this.getDirection() === FlipDirection.BACK
-          ? {
-              x: -p.x + shadow.pos.x,
-              y: p.y - shadow.pos.y,
-            }
-          : {
-              x: p.x - shadow.pos.x,
-              y: p.y - shadow.pos.y,
-            };
-
-      g = rotatePoint(g, { x: shadowTranslate, y: 100 }, angle);
-
-      polygon += `${g.x}px ${g.y}px, `;
-    }
-
-    polygon = polygon.slice(0, -2);
-    polygon += ')';
-
-    this.outerShadow.style.cssText =
+    element.style.cssText =
       `display:block;z-index:${this.getSettings().startZIndex + 10};` +
-      `width:${shadow.width}px;height:${rect.height * 2}px;` +
-      `background:linear-gradient(${shadowDirection},rgba(0,0,0,${shadow.opacity}),rgba(0,0,0,0));` +
-      `transform-origin:${shadowTranslate}px 100px;` +
-      `transform:translate3d(${shadowPos.x - shadowTranslate}px,${shadowPos.y - 100}px,0) rotate(${angle}rad);` +
-      `clip-path:${polygon};-webkit-clip-path:${polygon};`;
+      `width:${width}px;height:${this.getRect().height * 2}px;` +
+      `background:linear-gradient(${gradient});` +
+      `transform-origin:${originX}px 100px;` +
+      `transform:translate3d(${pos.x - originX}px,${pos.y - 100}px,0) rotate(${angle}rad);` +
+      `clip-path:${clip};-webkit-clip-path:${clip};`;
   }
 
   /**
    * Draw left static page
    */
   private drawLeftPage(): void {
-    if (this.orientation === Orientation.PORTRAIT || this.leftPage === null) return;
+    if (this.orientation === Orientation.PORTRAIT) return;
 
-    if (
-      this.direction === FlipDirection.BACK &&
-      this.flippingPage?.getDrawingDensity() === PageDensity.HARD
-    ) {
-      setZIndexIfChanged(this.leftPage.getElement(), String(this.getSettings().startZIndex + 5));
-
-      this.leftPage.setHardDrawingAngle(180 + this.flippingPage.getHardAngle());
-      this.leftPage.draw(this.flippingPage.getDrawingDensity());
-    } else {
-      this.leftPage.simpleDraw(PageOrientation.LEFT);
-    }
+    this.drawStaticPage(this.leftPage, PageOrientation.LEFT, FlipDirection.BACK);
   }
 
   /**
    * Draw right static page
    */
   private drawRightPage(): void {
-    if (this.rightPage === null) return;
+    // The right leaf is the one LEAVING on a forward fold. A right-bound
+    // portrait book leaves on the mirrored side; on the other one the previous
+    // leaf arrives and this one has to stay put underneath it.
+    this.drawStaticPage(
+      this.rightPage,
+      PageOrientation.RIGHT,
+      this.isRightBoundLeaf() ? FlipDirection.BACK : FlipDirection.FORWARD,
+    );
+  }
+
+  /** @param leavesOn - The fold direction that turns this page away */
+  private drawStaticPage(page: Page | null, side: PageOrientation, leavesOn: FlipDirection): void {
+    if (page === null) return;
 
     if (
-      this.direction === FlipDirection.FORWARD &&
+      this.direction === leavesOn &&
       this.flippingPage?.getDrawingDensity() === PageDensity.HARD
     ) {
-      setZIndexIfChanged(this.rightPage.getElement(), String(this.getSettings().startZIndex + 5));
+      setZIndexIfChanged(page.getElement(), String(this.getSettings().startZIndex + 5));
 
-      this.rightPage.setHardDrawingAngle(180 + this.flippingPage.getHardAngle());
-      this.rightPage.draw(this.flippingPage.getDrawingDensity());
+      page.setHardDrawingAngle(180 + this.flippingPage.getHardAngle());
+      page.draw(PageDensity.HARD);
     } else {
-      this.rightPage.simpleDraw(PageOrientation.RIGHT);
+      page.simpleDraw(side);
     }
   }
 
@@ -1630,8 +1577,7 @@ export class Render {
         this.drawOuterShadow(shadow);
         this.drawInnerShadow(shadow);
       } else {
-        this.drawHardOuterShadow(shadow);
-        this.drawHardInnerShadow(shadow);
+        this.drawHardShadows(shadow);
       }
     }
   }

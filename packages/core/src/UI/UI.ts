@@ -3,7 +3,7 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { PageFlip } from '../PageFlip';
-import { PageFlipError } from '../errors';
+import { engineDiv } from '../dom';
 import { GET_RENDER, GET_COLLECTION, GET_FLIP } from '../internal';
 import type { Point } from '../BasicTypes';
 import type { FlipSetting } from '../Settings';
@@ -59,6 +59,67 @@ type AdoptedLeaf = {
   nextSibling: ChildNode | null;
 };
 
+/** Classes the engine writes on a host it does not own. */
+const HOST_CLASSES = ['stf__parent', '--lock-touch-scroll'] as const;
+
+/** A host as its owner left it, and how many live UIs are mounted on it now. */
+type HostRecord = {
+  engines: number;
+  styles: Pick<CSSStyleDeclaration, 'minWidth' | 'minHeight' | 'width' | 'maxWidth' | 'display'>;
+  classes: string[];
+};
+
+/**
+ * One record per host element, shared by every UI on it.
+ *
+ * REFERENCE COUNTED, because a snapshot per instance answers the wrong
+ * question. Only the first UI on a host sees what the consumer wrote; a second
+ * one sees the first one's stamps. So destroying the FIRST stripped styles and
+ * class from a host the second was still rendering into, and destroying the
+ * second "restored" the first one's stamps for good. That is two books on one
+ * wrapper, and also every second `loadFromHTML`, where the new UI is built
+ * before the old one is torn down.
+ *
+ * Module-level `WeakMap`s rather than attributes on the elements: this is the
+ * engine's bookkeeping, not something a consumer should find in their DOM; a
+ * detached node cannot leak; and no `window`/`document` at module scope (SSR).
+ */
+const hosts = new WeakMap<HTMLElement, HostRecord>();
+
+/** The UI that adopted a leaf last. Read by {@link UI.adopt} on a handover. */
+const leafOwner = new WeakMap<HTMLElement, UI>();
+
+/**
+ * Is the pointer on a scrollbar of the scroller under it?
+ *
+ * Dragging a scrollbar scrolls; it must not turn the page as well, whatever
+ * `respectInteractiveContent` says. A scrollbar is not a node, so the press
+ * arrives as one on the scroller, and only geometry tells them apart: the bars
+ * are the part of its padding box that `clientWidth` / `clientHeight` leave
+ * out, below the content and after it in reading direction. Overlay scrollbars
+ * take no such space and cannot be told from the content under them.
+ */
+function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: Element): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+
+  const style = getComputedStyle(target);
+  if (!/auto|scroll/.test(style.overflow)) return false;
+
+  const { clientWidth, clientHeight } = target;
+  const barWidth =
+    target.offsetWidth -
+    clientWidth -
+    parseFloat(style.borderLeftWidth) -
+    parseFloat(style.borderRightWidth);
+  const x = style.direction === 'rtl' ? offsetX : offsetX - clientWidth;
+  const y = offsetY - clientHeight;
+
+  return (
+    (x >= 0 && x < barWidth) ||
+    (y >= 0 && y < target.offsetHeight - clientHeight - parseFloat(style.borderBottomWidth))
+  );
+}
+
 /**
  * UI Class, represents work with DOM.
  * One pointer-event path (mouse, touch, pen) plus ResizeObserver / visualViewport.
@@ -68,16 +129,6 @@ type AdoptedLeaf = {
  * not a renderer seam — it is one DOM host split at an arbitrary line. See
  * `docs/ABSTRACTION-BOUNDARY.md`.
  */
-/**
- * How many live engines are mounted on each host element.
- *
- * `stf__parent` is shared state on a node the CONSUMER owns, so removing it is
- * only safe once the last engine using that host has gone. Module-level and
- * `WeakMap`-keyed: no `window`/`document` at module scope (SSR), and a detached
- * host cannot leak. See the constructor.
- */
-const hostEngineCount = new WeakMap<HTMLElement, number>();
-
 export class UI {
   private readonly parentElement: HTMLElement;
 
@@ -130,14 +181,11 @@ export class UI {
   private endingPointerGesture = false;
   /** Whether `autoSize` currently owns the host's width / max-width. */
   private autoSizeOwnsHost = false;
-  /** Host inline styles captured at construction so `destroy()` can restore them. */
-  private readonly hostStyles: {
-    minWidth: string;
-    minHeight: string;
-    width: string;
-    maxWidth: string;
-    display: string;
-  };
+  /** The host as its owner left it. See {@link hosts}. */
+  private readonly host: HostRecord;
+
+  /** Set once {@link destroy} has given everything back. */
+  private destroyed = false;
 
   private onResize = (): void => {
     this.update();
@@ -146,15 +194,6 @@ export class UI {
   private onVisualViewportResize = (): void => {
     this.update();
   };
-
-  /**
-   * Did the caller's host already carry `stf__parent` before we touched it?
-   *
-   * Only meaningful for the FIRST engine on a given host — see
-   * {@link hostEngineCount}.
-   */
-  private hostHadParentClass = false;
-  private hostHadLockTouchScroll = false;
 
   constructor(
     inBlock: HTMLElement,
@@ -168,46 +207,22 @@ export class UI {
 
     this.parentElement = inBlock;
 
-    // The host element belongs to the caller (the React tree). Remember what it
-    // looked like so `destroy()` hands it back unchanged.
-    this.hostStyles = {
-      minWidth: inBlock.style.minWidth,
-      minHeight: inBlock.style.minHeight,
-      width: inBlock.style.width,
-      maxWidth: inBlock.style.maxWidth,
-      display: inBlock.style.display,
+    // The host element belongs to the caller (the React tree). `destroy()`
+    // promises to hand it back UNCHANGED, including a class of ours they put
+    // there themselves, so the first UI on it records what it looked like.
+    const { minWidth, minHeight, width, maxWidth, display } = inBlock.style;
+    const host = hosts.get(inBlock) ?? {
+      engines: 0,
+      styles: { minWidth, minHeight, width, maxWidth, display },
+      classes: HOST_CLASSES.filter((name) => inBlock.classList.contains(name)),
     };
+    host.engines += 1;
+    hosts.set(inBlock, host);
+    this.host = host;
 
-    // REFERENCE COUNTED, because a boolean per instance answers the wrong
-    // question. The first engine on a host records `false` and the second
-    // records `true` — so destroying the FIRST removed the class from a host
-    // the second is still rendering into, and the book lost its positioning
-    // context while live. That is the exact multi-mount case the comment below
-    // named as the motivation, which the boolean did not survive.
-    //
-    // A module-level `WeakMap` rather than a counter attribute on the element:
-    // the count is the engine's bookkeeping, not something a consumer should
-    // find in their DOM, and a `WeakMap` keyed on the host cannot leak a
-    // detached node.
-    const engines = hostEngineCount.get(inBlock) ?? 0;
-    hostEngineCount.set(inBlock, engines + 1);
-
-    // Record whether the caller already had it, for the same reason the styles
-    // above are recorded: `destroy()` promises to hand the host back UNCHANGED,
-    // and it used to remove this class unconditionally. A consumer who styles
-    // their own container with `stf__parent` — or who mounts two books through
-    // one wrapper — had a class they own stripped by a teardown that was only
-    // supposed to undo its own work.
-    //
-    // Only the first arrival can observe the pre-existing state; every later
-    // one sees the class the earlier engine added.
-    this.hostHadParentClass = engines === 0 && inBlock.classList.contains('stf__parent');
-    this.hostHadLockTouchScroll =
-      engines === 0 && inBlock.classList.contains('--lock-touch-scroll');
     inBlock.classList.add('stf__parent');
-    inBlock.insertAdjacentHTML('afterbegin', '<div class="stf__wrapper"></div>');
-
-    this.wrapper = inBlock.querySelector('.stf__wrapper') as HTMLElement;
+    this.wrapper = engineDiv('wrapper');
+    inBlock.prepend(this.wrapper);
 
     this.app = app;
 
@@ -216,14 +231,8 @@ export class UI {
     this.observeResize();
 
     // Second wrapper to HTML page
-    this.wrapper.insertAdjacentHTML('afterbegin', '<div class="stf__block"></div>');
-
-    const block = inBlock.querySelector('.stf__block');
-    if (!block) {
-      throw new PageFlipError('HTML block missing', 'RENDER_SETUP');
-    }
-    const dist = block as HTMLElement;
-    this.distElement = dist;
+    this.distElement = engineDiv('block');
+    this.wrapper.append(this.distElement);
 
     this.items = items;
     for (const item of items) {
@@ -282,8 +291,8 @@ export class UI {
       // Only on the transition out of autoSize: hand back what it took over.
       // Doing this on every settings update would clobber a width the caller
       // set themselves after construction.
-      host.style.width = this.hostStyles.width;
-      host.style.maxWidth = this.hostStyles.maxWidth;
+      host.style.width = this.host.styles.width;
+      host.style.maxWidth = this.host.styles.maxWidth;
     }
 
     this.autoSizeOwnsHost = setting.autoSize;
@@ -300,7 +309,7 @@ export class UI {
     // win: `width` and `maxWidth` are guarded by `autoSizeOwnsHost` precisely
     // so a caller-set value survives, and `display` had no such guard.
     //
-    // `hostStyles.display` is still recorded and still restored by `destroy()`.
+    // `display` is still recorded and still restored by `destroy()`.
     // Nothing writes it today, so the restore is a no-op — it stays so that
     // re-adding a write cannot land without its matching restore.
 
@@ -352,6 +361,14 @@ export class UI {
 
   public destroy(): void {
     this.removeHandlers();
+
+    // Ending a live gesture announces `read`, and a listener may destroy or
+    // reload the book from it, which comes back here and does all of this. A
+    // second pass would leave the host's count one short, and take the size
+    // and class from a book that is still on it.
+    if (this.destroyed) return;
+    this.destroyed = true;
+
     this.unobserveResize();
 
     // `distElement` is `.stf__block` in HTML mode, and it holds the page
@@ -364,23 +381,17 @@ export class UI {
     this.distElement.remove();
     this.wrapper.remove();
 
-    // Hand the host element back the way we found it.
-    const remaining = (hostEngineCount.get(this.parentElement) ?? 1) - 1;
-    if (remaining > 0) {
-      hostEngineCount.set(this.parentElement, remaining);
-    } else {
-      hostEngineCount.delete(this.parentElement);
-      // Last one out. Only now is it safe to ask whether the class was ours.
-      if (!this.hostHadParentClass) this.parentElement.classList.remove('stf__parent');
-      if (!this.hostHadLockTouchScroll) {
-        this.parentElement.classList.remove('--lock-touch-scroll');
-      }
+    // Hand the host element back the way its owner left it, last one out. Until
+    // then its styles and classes belong to a book that is still on it.
+    const { host, parentElement } = this;
+    host.engines -= 1;
+    if (host.engines > 0) return;
+
+    hosts.delete(parentElement);
+    for (const name of HOST_CLASSES) {
+      if (!host.classes.includes(name)) parentElement.classList.remove(name);
     }
-    this.parentElement.style.minWidth = this.hostStyles.minWidth;
-    this.parentElement.style.minHeight = this.hostStyles.minHeight;
-    this.parentElement.style.width = this.hostStyles.width;
-    this.parentElement.style.maxWidth = this.hostStyles.maxWidth;
-    this.parentElement.style.display = this.hostStyles.display;
+    Object.assign(parentElement.style, host.styles);
   }
 
   /**
@@ -431,9 +442,11 @@ export class UI {
     // page anchors against the consumer's own trailing markup, the one before
     // it against the last page, and so on. Front-to-back, every anchor but the
     // first is still missing and the whole run degrades to an append.
+    let following: HTMLElement | null = null;
     for (const [item, original] of Array.from(this.adopted).reverse()) {
       this.undress(item);
-      this.restorePosition(item, original);
+      this.restorePosition(item, original, following);
+      following = item;
     }
 
     this.adopted.clear();
@@ -445,24 +458,24 @@ export class UI {
    * The recorded anchor is verified, never trusted: between adoption and
    * release the consumer may have removed the following sibling, moved it, or
    * emptied the original parent entirely. Each fallback is one step weaker than
-   * the last: the exact slot, then the end of the original parent, then — only
-   * for a leaf that was detached when it was adopted, and so has nowhere to go
-   * back to — the old behaviour of appending to the host.
+   * the last: the exact slot, then directly before the page restored just
+   * before this one, then the end of the parent. A leaf that was detached when
+   * it was adopted has nowhere to go back to, so its parent is the host.
+   *
+   * The middle step is what keeps the BOOK in order. Pages built in script, or
+   * whose neighbour was dropped by `updateFromHtml`, have no usable anchor, and
+   * appending them while walking backwards handed them back reversed: the next
+   * book made from that markup opened on its last page.
    */
-  private restorePosition(item: HTMLElement, original: AdoptedLeaf): void {
-    const { parent, nextSibling: anchor } = original;
+  private restorePosition(
+    item: HTMLElement,
+    original: AdoptedLeaf,
+    following: HTMLElement | null,
+  ): void {
+    const parent = original.parent ?? this.parentElement;
+    const anchor = [original.nextSibling, following].find((node) => node?.parentNode === parent);
 
-    if (parent === null) {
-      this.parentElement.appendChild(item);
-      return;
-    }
-
-    if (anchor?.parentNode === parent) {
-      parent.insertBefore(item, anchor);
-      return;
-    }
-
-    parent.appendChild(item);
+    parent.insertBefore(item, anchor ?? null);
   }
 
   /**
@@ -494,17 +507,34 @@ export class UI {
     if (item.parentElement === dist) return;
 
     if (!this.adopted.has(item)) {
-      this.adopted.set(item, {
-        cssText: item.style.cssText,
-        preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
-          item.classList.contains(name),
-        ),
-        // Captured HERE for the same reason the inline style is: after
-        // `appendChild` below the node's neighbours are the engine's, not the
-        // consumer's, and the original position is unrecoverable.
-        parent: item.parentNode,
-        nextSibling: item.nextSibling,
-      });
+      // Handed over from another UI: a second `loadFromHTML` with the same
+      // pages builds this one while the old one still holds them. A snapshot
+      // taken now would record the engine's styling and the old block as the
+      // consumer's, so the old UI's record moves here instead. Moving it is
+      // also what stops the old UI, on its way out, from taking the pages back
+      // out of the new book.
+      const owner = leafOwner.get(item);
+      const inherited = owner?.adopted.get(item);
+      if (owner && inherited) {
+        owner.undress(item);
+        owner.adopted.delete(item);
+      }
+      leafOwner.set(item, this);
+
+      this.adopted.set(
+        item,
+        inherited ?? {
+          cssText: item.style.cssText,
+          preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
+            item.classList.contains(name),
+          ),
+          // Captured HERE for the same reason the inline style is: after
+          // `appendChild` below the node's neighbours are the engine's, not the
+          // consumer's, and the original position is unrecoverable.
+          parent: item.parentNode,
+          nextSibling: item.nextSibling,
+        },
+      );
     }
 
     dist.appendChild(item);
@@ -762,10 +792,23 @@ export class UI {
     };
   }
 
-  private checkTarget(targer: EventTarget | null): boolean {
-    if (!this.app.getSettings().respectInteractiveContent) return true;
-    if (!(targer instanceof Element)) return true;
-    return targer.closest(FLIPBOOK_INTERACTIVE_SELECTOR) === null;
+  /**
+   * May a press or hover here fold the page?
+   *
+   * The composed path, not `target.closest()`: outside a shadow root the event
+   * is retargeted to its host, so the button inside a web component was never
+   * seen and pressing it turned the page.
+   */
+  private checkTarget(e: PointerEvent): boolean {
+    const path = e.composedPath().filter((node) => node instanceof Element);
+
+    return (
+      !isOnScrollbar(e, path[0]) &&
+      !(
+        this.app.getSettings().respectInteractiveContent &&
+        path.some((node) => node.matches(FLIPBOOK_INTERACTIVE_SELECTOR))
+      )
+    );
   }
 
   /** Release pointer capture and forget the active pointer. Idempotent. */
@@ -876,9 +919,13 @@ export class UI {
    * with no following leave/up/cancel (iOS taking the pan) used to leave
    * `USER_FOLD` for the life of the book. That steal is `pointercancel`:
    * abandon, never swipe-commit.
+   *
+   * Only the block's own capture. A touch starts out captured by the element
+   * under the finger, and taking it over makes THAT element report the loss,
+   * which bubbles here at the start of every touch drag.
    */
   private onLostPointerCapture = (e: PointerEvent): void => {
-    if (this.activePointerId !== e.pointerId) return;
+    if (this.activePointerId !== e.pointerId || e.target !== this.distElement) return;
 
     this.pointerCaptured = false;
     if (this.endingPointerGesture) return;
@@ -913,9 +960,10 @@ export class UI {
     if (!this.isActivePointer(e)) return;
 
     if (this.activePointerId !== null) {
-      if (this.pointerCaptured) return;
-
-      this.cancelGesture();
+      // A flick can leave before one `pointermove` arrives. This is then the
+      // last moment to capture it.
+      if (!this.pointerCaptured) this.capturePointer(e.pointerId);
+      if (!this.pointerCaptured) this.cancelGesture();
       return;
     }
 
@@ -969,20 +1017,18 @@ export class UI {
     return ALL_POINTERS.every((kind) => allowed.includes(kind));
   }
 
-  private onPointerDown = (e: PointerEvent): void => {
-    // A gesture is already in progress and belongs to another pointer.
-    if (this.activePointerId !== null) return;
-    if (!this.acceptsPointer(e)) return;
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    if (!this.checkTarget(e.target)) return;
-
-    const pos = this.getMousePos(e.clientX, e.clientY);
-
-    this.activePointerId = e.pointerId;
-    this.pointerCaptured = false;
-
+  /**
+   * Keep this pointer's events coming to the block, wherever it goes.
+   *
+   * Taken when a press on a page becomes a drag, not on `pointerdown`. A
+   * captured pointer's `click` is dispatched at the capturing element, so
+   * capturing every press took the click away from whatever was under it: a
+   * word, an image or a hotspot with its own handler never heard a mouse
+   * click. A press that stays put needs no capture; its events bubble here.
+   */
+  private capturePointer(id: number): void {
     try {
-      this.distElement.setPointerCapture(e.pointerId);
+      this.distElement.setPointerCapture(id);
       // Ask rather than assume. A UA that implements capture can still decline
       // this particular one (a pointer that is no longer active, an element
       // just detached) WITHOUT throwing, and believing the call is the same
@@ -993,7 +1039,7 @@ export class UI {
       // is the best evidence available there.
       this.pointerCaptured =
         typeof this.distElement.hasPointerCapture === 'function'
-          ? this.distElement.hasPointerCapture(e.pointerId)
+          ? this.distElement.hasPointerCapture(id)
           : true;
     } catch {
       // Capture is optional. The id is still tracked, so this pointer owns the
@@ -1001,6 +1047,26 @@ export class UI {
       // leaving the block as the end of it. See `pointerCaptured`.
       this.pointerCaptured = false;
     }
+  }
+
+  private onPointerDown = (e: PointerEvent): void => {
+    // A gesture is already in progress and belongs to another pointer.
+    if (this.activePointerId !== null) return;
+    if (!this.acceptsPointer(e)) return;
+    // Only the primary button turns pages, whatever it is on: a pen reports its
+    // barrel button and its eraser here too. On a Mac, Control makes the primary
+    // button the secondary one, and the context menu opens on this press.
+    if (e.button !== 0 || (e.ctrlKey && /Mac/.test(navigator.userAgent))) return;
+    if (!this.checkTarget(e)) return;
+
+    const pos = this.getMousePos(e.clientX, e.clientY);
+
+    this.activePointerId = e.pointerId;
+    this.pointerCaptured = false;
+
+    // Straight on the block there is no element to take a click away from.
+    // Otherwise not yet: see `capturePointer`.
+    if (e.target === this.distElement) this.capturePointer(e.pointerId);
 
     this.touchPoint = {
       point: pos,
@@ -1027,13 +1093,19 @@ export class UI {
     // an interactive target unfolds instead — the same thing leaving the book
     // does. Only hovers: a drag under capture reports the block as its target
     // and must keep following the finger.
-    if (this.activePointerId === null && !this.checkTarget(e.target)) {
+    if (this.activePointerId === null && !this.checkTarget(e)) {
       this.unfoldHoverCorner();
       return;
     }
 
     const pos = this.getMousePos(e.clientX, e.clientY);
     const isTouch = e.pointerType !== 'mouse';
+
+    // The distance at which `PageFlip.userMove` stops calling this a click.
+    const press = this.touchPoint?.point;
+    if (press && !this.pointerCaptured && Math.hypot(pos.x - press.x, pos.y - press.y) > 5) {
+      this.capturePointer(e.pointerId);
+    }
 
     if (this.app.getSettings().allowTouchScroll && isTouch) {
       if (this.touchPoint !== null) {

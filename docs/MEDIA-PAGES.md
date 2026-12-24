@@ -57,7 +57,7 @@ the copy already present; the copy then shows the frame from the hover.
 ## The recipe
 
 [`examples/media-pages/media.ts`](../examples/media-pages/media.ts) is the
-whole policy (about 190 lines, no dependencies). Copy it.
+whole policy (about 200 lines, no dependencies). Copy it.
 
 ```ts
 import { attachMediaPolicy } from './media';
@@ -73,7 +73,9 @@ It implements:
   pages. Muted loops keep running; the fold copy freezes their frame.
 - **Turn abandoned:** resume exactly what the turn paused.
 - **Page change:** pause everything on pages that left the screen (so a hidden
-  page stops decoding), including YouTube / Vimeo embeds via `postMessage`.
+  page stops decoding), including YouTube / Vimeo embeds via `postMessage`. It
+  compares the page elements, not their indices: after `updateFromHtml` inserts
+  or removes a page, the same index is another page.
 - **Arrival:** start `muted loop` media on pages that came on screen, unless the
   reader prefers reduced motion. The policy never starts sound; it only resumes what a turn paused.
 - **Stray loops:** pause a decorative loop (`muted loop`, no `controls`) that

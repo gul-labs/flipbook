@@ -137,3 +137,17 @@ Update the macOS set with `pnpm test:e2e:golden:update`.
 
 **Review every baseline change.** A changed golden is either a real rendering
 regression or an intended visual change — decide which before committing.
+
+## Purpose-built books (`custom-book.ts`)
+
+`mountBook()` replaces the vanilla example's book with one whose pages the test
+writes itself. Used by:
+
+| Spec                     | What it asserts                                                                                            |
+| ------------------------ | ---------------------------------------------------------------------------------------------------------- |
+| `hard-turns.spec.ts`     | A right-to-left hard turn is the pixel mirror of the left-to-right one, portrait and landscape             |
+| `native-input.spec.ts`   | Links, shadow-root buttons and scrollbars do their own job without turning the page                        |
+| `press-and-drag.spec.ts` | Page content hears clicks; a drag survives leaving the book. The real-touch drag needs CDP (Chromium only) |
+
+`trusted-types.spec.ts` builds its own book, because `mountBook` writes markup,
+which is what that policy forbids.

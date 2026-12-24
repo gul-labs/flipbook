@@ -397,6 +397,60 @@ describe('X6 destroy() hands the pages back where it found them', () => {
     expect(order(host)).toEqual(['before', 'page-0', 'page-1', 'page-2']);
     host.remove();
   });
+
+  // A page with no usable anchor: each of these came back reversed, or with one
+  // page out of place, and the next book built from that markup opened on it.
+  const settings = { width: 200, height: 300, sizing: 'fixed' } as const;
+
+  test('pages built in script and never attached come back in page order', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(makePages(4));
+
+    app.clear();
+    expect(order(host).slice(1)).toEqual(['page-0', 'page-1', 'page-2', 'page-3']);
+
+    app.destroy();
+    expect(order(host)).toEqual(['page-0', 'page-1', 'page-2', 'page-3']);
+    host.remove();
+  });
+
+  test('dropping a middle page and adding one at the end keeps the order', () => {
+    const { host, pages } = hostWithSurroundingMarkup(4);
+    const [p0, , p2, p3] = pages;
+    const [added] = makePages(5).slice(4);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(pages);
+    app.updateFromHtml([p0!, p2!, p3!, added!]);
+
+    app.destroy();
+
+    // The dropped page is the consumer's to place. The added one was never in
+    // the host, so it goes to its end; the rest keep their slots.
+    expect(order(host)).toEqual(['before', 'page-0', 'page-2', 'page-3', 'after', 'page-4']);
+    host.remove();
+  });
+
+  test('pages from different containers go back to their own', () => {
+    const host = document.createElement('div');
+    const [first, second] = [document.createElement('div'), document.createElement('div')];
+    document.body.append(host, first, second);
+    const pages = makePages(3);
+    first.append(pages[0]!, pages[1]!);
+    second.append(pages[2]!);
+    const app = new PageFlip(host, settings);
+    app.loadFromHTML(pages);
+
+    app.destroy();
+
+    expect([order(first), order(second), order(host)]).toEqual([
+      ['page-0', 'page-1'],
+      ['page-2'],
+      [],
+    ]);
+    for (const el of [host, first, second]) el.remove();
+  });
 });
 
 /* ================================================================== *

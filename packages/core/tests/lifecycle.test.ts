@@ -1939,7 +1939,7 @@ describe('round 9 — two engines on one host', () => {
 
     a.destroy();
 
-    // Reverted fix: the first engine recorded `hostHadParentClass = false` and
+    // Reverted fix: the first engine recorded "no class of ours here" and
     // the second recorded `true`, so destroying the FIRST removed the class
     // from a host the second is still rendering into — the book lost its
     // positioning context while live. This is the multi-mount case the fix's
@@ -1951,6 +1951,136 @@ describe('round 9 — two engines on one host', () => {
 
     // …and the last one out still cleans up.
     expect(shared.classList.contains('stf__parent')).toBe(false);
+  });
+
+  test.each([
+    ['the first is destroyed first', [0, 1]],
+    ['the second is destroyed first', [1, 0]],
+  ] as const)('host styles stay while one book is left: %s', (_, order) => {
+    const shared = host();
+    shared.style.cssText = 'width: 640px; color: red;';
+    const books = [0, 1].map(() => {
+      const book = new PageFlip(shared, { width: 200, height: 300, allowTouchScroll: false });
+      book.loadFromHTML(makePages(4));
+      return book;
+    });
+    const live = shared.style.cssText;
+    expect(shared.style.width).toBe('100%');
+
+    books[order[0]]!.destroy();
+    expect(shared.style.cssText).toBe(live);
+    expect(shared.classList.contains('--lock-touch-scroll')).toBe(true);
+
+    books[order[1]]!.destroy();
+    const { width, minWidth, minHeight, maxWidth, color } = shared.style;
+    expect([width, minWidth, minHeight, maxWidth, color]).toEqual(['640px', '', '', '', 'red']);
+    expect(shared.className).toBe('');
+  });
+});
+
+test('a book destroyed again from its own last event leaves its neighbour on the host', () => {
+  installPointerCaptureShims();
+  const shared = host();
+  const make = (): PageFlip => {
+    const book = new PageFlip(shared, { width: 200, height: 300, sizing: 'fixed' });
+    book.loadFromHTML(makePages(4));
+    return book;
+  };
+  const [a, b] = [make(), make()];
+  sizeElement(a.getBlockElement(), 400, 300);
+  a.update();
+  const live = shared.style.cssText;
+
+  for (const [type, clientX] of [
+    ['pointerdown', 394],
+    ['pointermove', 300],
+  ] as const) {
+    a.getBlockElement().dispatchEvent(
+      new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', clientX, clientY: 290 }),
+    );
+  }
+  expect(a.getState()).toBe(FlippingState.USER_FOLD);
+  let again = 0;
+  a.on('changeState', () => {
+    again += 1;
+    a.destroy();
+  });
+
+  a.destroy();
+
+  expect(again).toBe(1);
+  expect(shared.style.cssText).toBe(live);
+  expect(shared.className).toBe('stf__parent');
+  b.destroy();
+  expect([shared.style.cssText, shared.className]).toEqual(['', '']);
+});
+
+/**
+ * A second `loadFromHTML` builds the new UI while the old one still holds the
+ * host and the pages. The new one recorded the old one's stamps as the
+ * consumer's; the old one, torn down last, then took the pages back out of the
+ * new book and the host's size with them. The book reported itself loaded over
+ * an empty block.
+ */
+describe('loadFromHTML again on a loaded book', () => {
+  const settings = { width: 200, height: 300, sizing: 'fixed', flippingTime: 0 } as const;
+
+  function loadedTwice(second: (first: HTMLElement[]) => HTMLElement[]) {
+    const hostEl = host();
+    const footer = document.createElement('footer');
+    const first = makePages(4);
+    for (const page of first) page.style.color = 'red';
+    hostEl.append(...first, footer);
+    const book = new PageFlip(hostEl, settings);
+    book.loadFromHTML(first);
+    const hostStyle = hostEl.style.cssText;
+    book.turnToPage(2);
+    (testRender(book) as unknown as { drawFrame: () => void }).drawFrame();
+
+    const pages = second(first);
+    book.loadFromHTML(pages);
+    (testRender(book) as unknown as { drawFrame: () => void }).drawFrame();
+
+    // Host size and ownership are the new book's from here on.
+    expect(hostEl.style.cssText).toBe(hostStyle);
+    expect(hostEl.querySelectorAll('.stf__block')).toHaveLength(1);
+    expect(book.getPageCount()).toBe(pages.length);
+    const block = book.getBlockElement();
+    expect(pages.filter((page) => page.parentElement !== block)).toEqual([]);
+    return { book, hostEl, first, pages, footer };
+  }
+
+  test('the SAME pages stay in the book, and only the open one is shown', () => {
+    const { book, hostEl, first, footer } = loadedTwice((pages) => pages);
+
+    expect(first.map((page) => page.classList.contains('--shown'))).toEqual([
+      true,
+      false,
+      false,
+      false,
+    ]);
+
+    // Handed back as the CONSUMER left them, not as the first load did.
+    book.destroy();
+    expect([...hostEl.children]).toEqual([...first, footer]);
+    expect(first.map((page) => [page.className, page.style.cssText])).toEqual(
+      first.map(() => ['', 'color: red;']),
+    );
+    expect([hostEl.className, hostEl.style.cssText]).toEqual(['', '']);
+  });
+
+  test('a page left out goes back to the host; the kept and added ones are in the book', () => {
+    const [added] = makePages(1);
+    const { book, hostEl, first, footer } = loadedTwice((pages) => [...pages.slice(1), added!]);
+
+    expect(first[0]!.parentElement).toBe(hostEl);
+    expect([first[0]!.className, first[0]!.style.cssText]).toEqual(['', 'color: red;']);
+
+    book.destroy();
+    // The dropped page is the consumer's to place: its neighbours were still in
+    // the book when it came back.
+    const rest = [...hostEl.children].filter((el) => el !== first[0]);
+    expect(rest).toEqual([...first.slice(1), footer, added]);
   });
 });
 

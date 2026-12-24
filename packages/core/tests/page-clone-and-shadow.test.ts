@@ -167,6 +167,59 @@ describe('RB6 — the temporary fold copy is out of the a11y tree and out of foc
 });
 
 /* ------------------------------------------------------------------ *
+ * The fold copy takes no part in the reader's form
+ * ------------------------------------------------------------------ */
+
+describe('the fold copy joins no radio group and no form', () => {
+  test('a turn leaves the checked radio checked, during and after', () => {
+    const { book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
+    pages[0]!.innerHTML =
+      '<input type="radio" name="q" value="a"><input type="radio" name="q" value="b">';
+    const [a, b] = [...pages[0]!.querySelectorAll('input')];
+    b!.click();
+    expect(b!.checked).toBe(true);
+
+    void app.flipNext();
+    const [copy] = clonesIn(app, pages);
+    expect(copy, 'no fold copy: this turn proves nothing').toBeDefined();
+    expect([a!.checked, b!.checked]).toEqual([false, true]);
+    // The copy still LOOKS like the page: its own radio stays checked.
+    expect([...copy!.querySelectorAll('input')].map((r) => r.checked)).toEqual([false, true]);
+
+    app.cancelTurn();
+    expect([a!.checked, b!.checked]).toEqual([false, true]);
+    expect(b!.name).toBe('q');
+  });
+
+  test('a form around the book submits each field once mid-turn', () => {
+    const { host, book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
+    const form = document.createElement('form');
+    host.replaceWith(form);
+    form.append(host);
+    pages[0]!.innerHTML =
+      '<input name="i" value="1"><textarea name="t">2</textarea>' +
+      '<select name="s"><option selected>3</option></select>';
+    const fields = (): string[] => [...new FormData(form).keys()];
+    expect(fields()).toEqual(['i', 't', 's']);
+
+    void app.flipNext();
+    expect(clonesIn(app, pages)).toHaveLength(1);
+    expect(fields()).toEqual(['i', 't', 's']);
+  });
+
+  test('`name` survives on a custom element, where it is content', () => {
+    const { book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
+    pages[0]!.innerHTML = '<my-icon name="heart"></my-icon><details name="d" open></details>';
+
+    void app.flipNext();
+    const [copy] = clonesIn(app, pages);
+    expect(copy!.querySelector('my-icon')!.getAttribute('name')).toBe('heart');
+    // Browsers close a second open <details> of the same name.
+    expect(copy!.querySelector('details')!.hasAttribute('name')).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ *
  * H7 — no dead `isLoad` field on HTMLPage
  * ------------------------------------------------------------------ */
 

@@ -82,21 +82,26 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   const reducedMotion =
     typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
 
-  let shown = book.getVisiblePages();
+  // The leaves on screen, as ELEMENTS. An index names another page once pages
+  // are inserted or removed before it, and none at all once it is removed.
+  const visibleLeaves = (): HTMLElement[] =>
+    book
+      .getVisiblePages()
+      .map((i) => book.getPageElement(i))
+      .filter((el): el is HTMLElement => el !== null);
+
+  let shown = visibleLeaves();
   let turning = false;
   let turned = false;
   const pausedByTurn = new Set<HTMLMediaElement>();
-
-  const leaves = (indices: readonly number[]): HTMLElement[] =>
-    indices.map((i) => book.getPageElement(i)).filter((el): el is HTMLElement => el !== null);
 
   // A decorative loop: no sound, and no controls for the reader to start it.
   const isDecorativeLoop = (media: HTMLMediaElement): boolean =>
     media.muted && media.loop && !media.controls;
 
-  const startLoops = (pages: readonly number[]): void => {
+  const startLoops = (leaves: readonly HTMLElement[]): void => {
     if (!autoplayMutedLoops || reducedMotion?.matches === true) return;
-    for (const leaf of leaves(pages)) {
+    for (const leaf of leaves) {
       for (const media of mediaIn(leaf)) {
         if (media.muted && media.loop && media.paused) {
           // Rejected when the platform refuses (Low Power Mode, a WebView that
@@ -112,7 +117,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
       if (turning) return;
       turning = true;
       turned = false;
-      for (const leaf of leaves(shown)) {
+      for (const leaf of shown) {
         for (const media of mediaIn(leaf)) {
           if (!media.paused && isAudible(media)) {
             media.pause();
@@ -139,10 +144,10 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
 
   const reconcile = (): void => {
     turned = true;
-    const now = book.getVisiblePages();
-    const left = shown.filter((i) => !now.includes(i));
-    const arrived = now.filter((i) => !shown.includes(i));
-    for (const leaf of leaves(left)) {
+    const now = visibleLeaves();
+    const left = shown.filter((leaf) => !now.includes(leaf));
+    const arrived = now.filter((leaf) => !shown.includes(leaf));
+    for (const leaf of left) {
       for (const media of mediaIn(leaf)) if (!media.paused) media.pause();
       pauseEmbeds(leaf);
     }
@@ -164,7 +169,7 @@ export function attachMediaPolicy(book: PageFlip, options: MediaPolicyOptions = 
   const stopStrayLoop = (media: HTMLMediaElement): void => {
     // `autoplayMutedLoops: false` leaves starting loops to the host.
     if (!autoplayMutedLoops || media.paused || !isDecorativeLoop(media)) return;
-    const onScreen = leaves(shown).some((leaf) => leaf.contains(media));
+    const onScreen = shown.some((leaf) => leaf.contains(media));
     if (!onScreen || reducedMotion?.matches === true) media.pause();
   };
   const onPlay = (event: Event): void => {

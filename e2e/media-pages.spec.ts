@@ -254,3 +254,36 @@ test('a page that IS the video gets the same loop rules', async ({ page }) => {
   await goTo(page, 0);
   await expect.poll(paused).toBe(true);
 });
+
+test('a page inserted before the current one: playback follows the pages, not their numbers', async ({
+  page,
+}) => {
+  await open(page);
+  await startClip(page);
+
+  // The book stays on index 2, which now shows the leaf that was at 1.
+  await page.evaluate(() => {
+    const { book } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const added = document.createElement('div');
+    added.className = 'page';
+    book.updateFromHtml([added, ...document.querySelectorAll<HTMLElement>('.page')]);
+  });
+
+  await page.waitForFunction(() => {
+    const { clip, loop } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    return clip.paused && !loop.paused;
+  });
+});
+
+test('the current page is taken out of the book: its sound stops', async ({ page }) => {
+  await open(page);
+  await startClip(page);
+
+  const paused = await page.evaluate(() => {
+    const { book, clip } = (window as unknown as { mediaDemo: Demo }).mediaDemo;
+    const pages = [...document.querySelectorAll<HTMLElement>('.page')];
+    book.updateFromHtml(pages.filter((leaf) => !leaf.contains(clip)));
+    return clip.paused;
+  });
+  expect(paused).toBe(true);
+});

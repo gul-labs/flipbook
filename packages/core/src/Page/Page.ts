@@ -3,8 +3,8 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
 import type { Render } from '../Render/Render';
-import { rotatePoint } from '../Helper';
-import { FlipDirection } from '../Flip/Flip';
+import { addClass, removeClass } from '../dom';
+import { foldPolygon } from '../geometry';
 import type { Point } from '../BasicTypes';
 import { foldFill } from '../Render/pageBackground';
 import { PageFlipError } from '../errors';
@@ -95,21 +95,6 @@ export const ENGINE_LEAF_CLASSES = [
   '--simple',
   '--shown',
 ] as const;
-
-/**
- * ClassList mutators that no-op when the class is already present/absent
- * (PLAN-3.1 B3.4). Per-frame draw paths used unconditional add/remove, which
- * the write recorder counts even when the DOM attribute is unchanged.
- * Do NOT use these in setOrientation/setDensity/setDrawingDensity — those are
- * per-event and their remove-then-add pattern is load-bearing.
- */
-function addClass(el: HTMLElement, cls: string): void {
-  if (!el.classList.contains(cls)) el.classList.add(cls);
-}
-
-function removeClass(el: HTMLElement, cls: string): void {
-  if (el.classList.contains(cls)) el.classList.remove(cls);
-}
 
 /**
  * Class representing a book page as an HTML Element.
@@ -253,6 +238,17 @@ export class Page {
       this.copiedElement.setAttribute('inert', '');
       this.copiedElement.setAttribute('data-stf-clone', '');
 
+      // `name` is what makes two controls one group. A checked radio joining the
+      // document unchecks the reader's own, a second open <details> closes
+      // itself, and an ancestor <form> submits every field twice; `inert` stops
+      // none of that. Before the append, because joining the group is the damage.
+      // Controls only: on a custom element (`<my-icon name>`) it is content.
+      for (const control of this.copiedElement.querySelectorAll(
+        'input,select,textarea,button,details',
+      )) {
+        control.removeAttribute('name');
+      }
+
       parent.appendChild(this.copiedElement);
 
       const copy = new Page(this.render, this.copiedElement, this.nowDrawingDensity);
@@ -361,7 +357,11 @@ export class Page {
     // rect.left === 0 (a book filling its block); with `size: 'stretch'` +
     // maxWidth, rect.left is routinely non-zero and the cover rotated about
     // the wrong axis and drew in the wrong place.
-    const spine = rect.left + rect.width / 2;
+    //
+    // `getHardSpine`, not the middle of the rect: a right-to-left portrait book
+    // shows one leaf bound on its RIGHT edge, and its turning leaf hangs to the
+    // left of that line. Turning it about the left edge blanked the page.
+    const spine = this.render.getHardSpine();
 
     // H6, the vertical half of the same bug. `commonStyle` pins the element at
     // `top:0` in the block, but the book is centred in the block:
@@ -378,7 +378,7 @@ export class Page {
     const angle = this.state.hardDrawingAngle;
 
     const transform =
-      this.orientation === PageOrientation.LEFT
+      this.orientation === PageOrientation.LEFT || this.render.hangsLeftOfSpine(this)
         ? `transform-origin:${rect.pageWidth}px 0;transform:translate3d(${spine - rect.pageWidth}px,${top}px,0) rotateY(${angle}deg);`
         : `transform-origin:0 0;transform:translate3d(${spine}px,${top}px,0) rotateY(${angle}deg);`;
 
@@ -390,44 +390,13 @@ export class Page {
   }
 
   private drawSoft(position: Point, commonStyle = ''): void {
-    const vertices: string[] = [];
-
-    for (const p of this.state.area) {
-      if (p !== null) {
-        let g =
-          this.render.getDirection() === FlipDirection.BACK
-            ? {
-                x: -p.x + this.state.position.x,
-                y: p.y - this.state.position.y,
-              }
-            : {
-                x: p.x - this.state.position.x,
-                y: p.y - this.state.position.y,
-              };
-
-        g = rotatePoint(g, { x: 0, y: 0 }, this.state.angle);
-        vertices.push(`${g.x}px ${g.y}px`);
-      }
-    }
-
-    // U7. The polygon used to be built by appending `"x y, "` and then
-    // `slice(0, -2)`. With no non-null points in `state.area` that leaves the
-    // literal string `polygon)` — invalid CSS, which the browser DROPS. A
-    // dropped `clip-path` is not "no fold": it is NO CLIP, so the flipping leaf
-    // paints as a full opaque rectangle across the spread for that frame. That
-    // is the worst available outcome, and it is the one with no guard.
-    //
-    // Fewer than three vertices cannot enclose any area, so the correct
-    // rendering of such a frame is nothing at all. The two alternatives were
-    // rejected: falling back to the page rect is the bug restated, and keeping
-    // the previous frame's clip leaves a fold hanging in a shape the state no
-    // longer describes (and needs per-page history to do it). A valid,
-    // zero-area polygon says exactly what is true — this leaf covers nothing
-    // this frame — with no state and no chance of the browser dropping it.
-    const polygon =
-      vertices.length >= 3
-        ? `polygon( ${vertices.join(', ')})`
-        : 'polygon(0px 0px, 0px 0px, 0px 0px)';
+    const polygon = foldPolygon(
+      this.state.area,
+      this.state.position,
+      { x: 0, y: 0 },
+      this.state.angle,
+      this.render.getDirection(),
+    );
 
     // Safari drops the clip-path on a 3d-transformed element at angle 0.
     // https://bugs.webkit.org/show_bug.cgi?id=126207
@@ -631,11 +600,7 @@ export class Page {
    */
   public setDensity(density: PageDensity): void {
     this.createdDensity = density;
-    this.nowDrawingDensity = density;
-
-    this.element.classList.remove('--soft', '--hard');
-    this.element.classList.add(`--${density}`);
-    this.invalidateDrawCache();
+    this.setDrawingDensity(density);
   }
   /**
    * Set page position

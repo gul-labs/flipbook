@@ -27,12 +27,11 @@
  */
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test } from 'vitest';
-import type { PageFlip } from '@gullabs/flipbook-core';
-import { PageFlipError } from '@gullabs/flipbook-core';
+import { PageFlip, PageFlipError } from '@gullabs/flipbook-core';
 import { intersectLines, limitToCircle } from '../src/Helper';
 import { isGeometryAbort } from '../src/errors';
 import type { Point } from '../src/BasicTypes';
-import { makeHtmlBook, makePages } from './html-book-fixture';
+import { makeHtmlBook, makePages, sizeElement } from './html-book-fixture';
 import { testFlip, testRender } from './engine-access';
 
 /* ------------------------------------------------------------------ *
@@ -323,4 +322,40 @@ describe('X10 — intersectLines failure reporting', () => {
       intersectLines(seg({ x: 0, y: 5 }, { x: 1, y: 5 }), seg({ x: 0, y: 0 }, { x: 1, y: 0 })),
     ).toBeNull();
   });
+});
+
+test('a book nested in a page keeps its own shadows; the outer book paints its own', () => {
+  // Looked up by class, the outer book's shadows were the FIRST ones in its
+  // block, which are those of a book already sitting inside one of its pages.
+  const inner = makeHtmlBook({ hostWidth: 520 });
+  const outerHost = document.createElement('div');
+  document.body.append(outerHost);
+  const pages = makePages(6);
+  pages[0]!.append(inner.host);
+  const outer = new PageFlip(outerHost, {
+    width: 200,
+    height: 300,
+    sizing: 'fixed',
+    usePortrait: false,
+    flippingTime: 1000,
+  });
+  outer.loadFromHTML(pages);
+  sizeElement(outer.getBlockElement(), 520, 460);
+  outer.update();
+  books.push(inner.destroy, () => {
+    outer.destroy();
+    outerHost.remove();
+  });
+
+  const rect = outer.getBoundsRect();
+  testFlip(outer)!.fold({ x: rect.left + rect.width - 40, y: rect.top + 40 });
+  internals(outer).drawFrame();
+
+  const painted = (book: PageFlip): string[] =>
+    [...book.getBlockElement().children]
+      .filter((el) => /Shadow$/.test(el.className))
+      .filter((el) => !/^$|display:\s*none/.test((el as HTMLElement).style.cssText))
+      .map((el) => el.className);
+  expect(painted(outer)).toEqual(['stf__outerShadow', 'stf__innerShadow']);
+  expect(painted(inner.book)).toEqual([]);
 });

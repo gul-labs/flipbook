@@ -20,8 +20,9 @@ tarball (`npm pack page-flip@2.0.7`).
 | `@gullabs/flipbook-core` HTML engine (early post-canvas) |    56,015 | 15,395 | 13,734 |
 
 Re-measure with `pnpm size` before quoting current numbers. Owner-approved
-ceilings as of 2026-09-28: **69 kB raw / 16.8 kB brotli / 19.0 kB gzip**
-(portrait-clone media hardening; 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /
+ceilings as of 2026-12-23: **68 kB raw / 17.2 kB brotli / 19.4 kB gzip**
+(audit fixes; 69 / 16.8 / 19.0 on 2026-09-28 for the portrait-clone media
+hardening, 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /
 18.2 on 2026-09-08).
 
 **The old "≤ 35 kB minified" target is retired.** Upstream itself is 44 kB;
@@ -44,7 +45,7 @@ mangles module-internal symbols — measure before spending readability.
 
 ### Peer context
 
-At ~12–18 kB gzip the engine sits between Splide (~11 kB) and Swiper (20–47 kB),
+At ~19 kB gzip the engine sits between Splide (~11 kB) and Swiper (20–47 kB),
 above headless carousels that leave controls to the host. Reasonable for a
 widget that owns page geometry, curl rendering, DOM ownership, pointer input
 and responsive layout.

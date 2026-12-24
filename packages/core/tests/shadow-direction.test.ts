@@ -246,7 +246,7 @@ describe('soft fold — OUTER shadow gradient direction', () => {
 });
 
 describe('hard fold — shadow face selection', () => {
-  // `drawHardInnerShadow` / `drawHardOuterShadow` choose which FACE of the
+  // `drawHardShadows` chooses which FACE of the
   // cover the shadow sits on with
   //
   //   (FORWARD && progress > 100) || (BACK && progress <= 100)
