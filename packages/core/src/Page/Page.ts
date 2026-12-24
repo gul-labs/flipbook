@@ -243,9 +243,10 @@ export class Page {
       // itself, and an ancestor <form> submits every field twice; `inert` stops
       // none of that. Before the append, because joining the group is the damage.
       // Controls only: on a custom element (`<my-icon name>`) it is content.
-      for (const control of this.copiedElement.querySelectorAll(
-        'input,select,textarea,button,details',
-      )) {
+      // The leaf itself may be one.
+      const controls = 'input,select,textarea,button,details';
+      if (this.copiedElement.matches(controls)) this.copiedElement.removeAttribute('name');
+      for (const control of this.copiedElement.querySelectorAll(controls)) {
         control.removeAttribute('name');
       }
 

@@ -115,11 +115,19 @@ test.describe('a scrollbar scrolls the page it is on, it does not turn it', () =
     expect(await settledPage(page)).toBe(1);
   });
 
+  // Four different borders, so that no one of them can stand in for another, and
+  // presses on the first pixel past where a bar ends or would be.
+  const FRAME = 'border: solid; border-width: 14px 12px 16px 10px;';
+
   // Each press lands on the scroller itself, not on the text inside it.
   for (const [name, style, x, y, landsOn] of [
     ['the padding beside the bar', 'border: 4px solid red; padding: 40px;', 270, 100, 2],
     ['the same, bar on the left', 'direction: rtl; border: 8px solid; padding: 40px;', 28, 100, 0],
     ['a frame that could scroll but need not', 'border: 12px solid; height: 2040px;', 294, 100, 2],
+    ['its left border, bar on the left', `${FRAME} direction: rtl;`, 6, 100, 0],
+    ['its top border', FRAME, 200, 6, 2],
+    ['its bottom border', FRAME, 200, 385, 2],
+    ['its right border, beyond the bar', FRAME, 289, 200, 2],
   ] as const) {
     test(`a press on ${name} still turns the page`, async ({ page }) => {
       await openWith(page, scroller(style));

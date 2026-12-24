@@ -18,6 +18,8 @@ import { ENGINE_LEAF_CLASSES } from '../Page/Page';
 type SwipeData = {
   point: Point;
   time: number;
+  /** The page the book was on when the pointer last moved. */
+  page: number;
 };
 
 /** What a leaf looked like before this UI adopted it. See `adopted`. */
@@ -57,22 +59,26 @@ type AdoptedLeaf = {
    */
   parent: ParentNode | null;
   nextSibling: ChildNode | null;
+  /** When it was first adopted. Undoing the moves works only in reverse. */
+  order: number;
 };
 
 /** Classes the engine writes on a host it does not own. */
 const HOST_CLASSES = ['stf__parent', '--lock-touch-scroll'] as const;
 
-/** A host as its owner left it, and how many live UIs are mounted on it now. */
+/** A host as its owner left it, and the live UIs mounted on it now, newest last. */
 type HostRecord = {
-  engines: number;
+  engines: UI[];
   styles: Pick<CSSStyleDeclaration, 'minWidth' | 'minHeight' | 'width' | 'maxWidth' | 'display'>;
   classes: string[];
+  /** Whether `autoSize` wrote `width` and `maxWidth`, by whichever book. */
+  autoSized: boolean;
 };
 
 /**
  * One record per host element, shared by every UI on it.
  *
- * REFERENCE COUNTED, because a snapshot per instance answers the wrong
+ * SHARED, because a snapshot per instance answers the wrong
  * question. Only the first UI on a host sees what the consumer wrote; a second
  * one sees the first one's stamps. So destroying the FIRST stripped styles and
  * class from a host the second was still rendering into, and destroying the
@@ -88,6 +94,9 @@ const hosts = new WeakMap<HTMLElement, HostRecord>();
 
 /** The UI that adopted a leaf last. Read by {@link UI.adopt} on a handover. */
 const leafOwner = new WeakMap<HTMLElement, UI>();
+
+/** Counts first adoptions. See {@link AdoptedLeaf.order}. */
+let adoptions = 0;
 
 /**
  * Is the pointer on a scrollbar of the scroller under it?
@@ -106,18 +115,17 @@ function isOnScrollbar({ offsetX, offsetY }: PointerEvent, target?: Element): bo
   if (!/auto|scroll/.test(style.overflow)) return false;
 
   const { clientWidth, clientHeight } = target;
+  const { borderLeftWidth, borderRightWidth, borderBottomWidth } = style;
   const barWidth =
-    target.offsetWidth -
-    clientWidth -
-    parseFloat(style.borderLeftWidth) -
-    parseFloat(style.borderRightWidth);
+    target.offsetWidth - clientWidth - parseFloat(borderLeftWidth) - parseFloat(borderRightWidth);
+  // `clientTop` is the top border and nothing else: no bar is ever up there.
+  // Its horizontal twin counts a left-hand bar, but only in some browsers.
+  const barHeight =
+    target.offsetHeight - clientHeight - target.clientTop - parseFloat(borderBottomWidth);
   const x = style.direction === 'rtl' ? offsetX : offsetX - clientWidth;
   const y = offsetY - clientHeight;
 
-  return (
-    (x >= 0 && x < barWidth) ||
-    (y >= 0 && y < target.offsetHeight - clientHeight - parseFloat(style.borderBottomWidth))
-  );
+  return (x >= 0 && x < barWidth) || (y >= 0 && y < barHeight);
 }
 
 /**
@@ -179,8 +187,6 @@ export class UI {
    * must not treat it as a steal (which would abandon a completed turn).
    */
   private endingPointerGesture = false;
-  /** Whether `autoSize` currently owns the host's width / max-width. */
-  private autoSizeOwnsHost = false;
   /** The host as its owner left it. See {@link hosts}. */
   private readonly host: HostRecord;
 
@@ -212,11 +218,12 @@ export class UI {
     // there themselves, so the first UI on it records what it looked like.
     const { minWidth, minHeight, width, maxWidth, display } = inBlock.style;
     const host = hosts.get(inBlock) ?? {
-      engines: 0,
+      engines: [],
       styles: { minWidth, minHeight, width, maxWidth, display },
       classes: HOST_CLASSES.filter((name) => inBlock.classList.contains(name)),
+      autoSized: false,
     };
-    host.engines += 1;
+    host.engines.push(this);
     hosts.set(inBlock, host);
     this.host = host;
 
@@ -287,7 +294,7 @@ export class UI {
       // display — measured, and pinned by the W1 tests in
       // `packages/core/tests/ui-pointer.test.ts`.
       host.style.maxWidth = `${setting.maxWidth * 2}px`;
-    } else if (this.autoSizeOwnsHost) {
+    } else if (this.host.autoSized) {
       // Only on the transition out of autoSize: hand back what it took over.
       // Doing this on every settings update would clobber a width the caller
       // set themselves after construction.
@@ -295,7 +302,7 @@ export class UI {
       host.style.maxWidth = this.host.styles.maxWidth;
     }
 
-    this.autoSizeOwnsHost = setting.autoSize;
+    this.host.autoSized = setting.autoSize;
 
     host.classList.toggle('--lock-touch-scroll', setting.allowTouchScroll === false);
 
@@ -306,7 +313,7 @@ export class UI {
     // stylesheet, which the class does not. A consumer styling their host
     // `display: flex` for their own toolbar or caption layout was silently
     // reset, and reset again on every runtime settings change, with no way to
-    // win: `width` and `maxWidth` are guarded by `autoSizeOwnsHost` precisely
+    // win: `width` and `maxWidth` are guarded by `HostRecord.autoSized` precisely
     // so a caller-set value survives, and `display` had no such guard.
     //
     // `display` is still recorded and still restored by `destroy()`.
@@ -364,8 +371,7 @@ export class UI {
 
     // Ending a live gesture announces `read`, and a listener may destroy or
     // reload the book from it, which comes back here and does all of this. A
-    // second pass would leave the host's count one short, and take the size
-    // and class from a book that is still on it.
+    // second pass would take the size and class from a book still on the host.
     if (this.destroyed) return;
     this.destroyed = true;
 
@@ -382,10 +388,17 @@ export class UI {
     this.wrapper.remove();
 
     // Hand the host element back the way its owner left it, last one out. Until
-    // then its styles and classes belong to a book that is still on it.
+    // then its styles and classes belong to the newest book still on it, which
+    // may not be the one that wrote them last. Only what the engine writes: the
+    // owner may have changed the rest since.
     const { host, parentElement } = this;
-    host.engines -= 1;
-    if (host.engines > 0) return;
+    const { engines } = host;
+    engines.splice(engines.indexOf(this), 1);
+    const survivor = engines[engines.length - 1];
+    if (survivor) {
+      survivor.applyHostSize();
+      return;
+    }
 
     hosts.delete(parentElement);
     for (const name of HOST_CLASSES) {
@@ -442,8 +455,13 @@ export class UI {
     // page anchors against the consumer's own trailing markup, the one before
     // it against the last page, and so on. Front-to-back, every anchor but the
     // first is still missing and the whole run degrades to an append.
+    //
+    // By when each leaf was FIRST adopted, not by this map's own order: a
+    // reload may have taken them over from the last book in another one.
     let following: HTMLElement | null = null;
-    for (const [item, original] of Array.from(this.adopted).reverse()) {
+    for (const [item, original] of Array.from(this.adopted).sort(
+      ([, a], [, b]) => b.order - a.order,
+    )) {
       this.undress(item);
       this.restorePosition(item, original, following);
       following = item;
@@ -473,7 +491,9 @@ export class UI {
     following: HTMLElement | null,
   ): void {
     const parent = original.parent ?? this.parentElement;
-    const anchor = [original.nextSibling, following].find((node) => node?.parentNode === parent);
+    // No sibling after it in a real parent: it was the last child, and is again.
+    const next = original.parent && !original.nextSibling ? null : following;
+    const anchor = [original.nextSibling, next].find((node) => node?.parentNode === parent);
 
     parent.insertBefore(item, anchor ?? null);
   }
@@ -486,6 +506,10 @@ export class UI {
   private undress(item: HTMLElement): void {
     const original = this.adopted.get(item);
     if (original === undefined) return;
+
+    // Or the entry keeps this UI, and the whole engine behind it, alive for as
+    // long as the consumer keeps the page.
+    leafOwner.delete(item);
 
     item.style.cssText = original.cssText;
 
@@ -531,6 +555,7 @@ export class UI {
           // Captured HERE for the same reason the inline style is: after
           // `appendChild` below the node's neighbours are the engine's, not the
           // consumer's, and the original position is unrecoverable.
+          order: adoptions++,
           parent: item.parentNode,
           nextSibling: item.nextSibling,
         },
@@ -1071,6 +1096,7 @@ export class UI {
     this.touchPoint = {
       point: pos,
       time: Date.now(),
+      page: this.app.getCurrentPageIndex(),
     };
 
     this.app.startUserTouch(pos);
@@ -1106,6 +1132,7 @@ export class UI {
     if (press && !this.pointerCaptured && Math.hypot(pos.x - press.x, pos.y - press.y) > 5) {
       this.capturePointer(e.pointerId);
     }
+    if (this.touchPoint) this.touchPoint.page = this.app.getCurrentPageIndex();
 
     if (this.app.getSettings().allowTouchScroll && isTouch) {
       if (this.touchPoint !== null) {
@@ -1168,10 +1195,17 @@ export class UI {
           const corner =
             bookPos.y >= render.getRect().height / 2 ? FlipCorner.BOTTOM : FlipCorner.TOP;
 
-          if (this.swipeDirection(dx) === 'prev') {
-            this.app.flipPrev(corner);
-          } else {
-            this.app.flipNext(corner);
+          // A timer can turn or jump while the finger is down. That turn is not
+          // the pointer's to add to: a swipe released over it, or just after
+          // it, committed one page more. A drag grabs the leaf of a turn that
+          // was running before it, so one running NOW started since. The
+          // release is spent either way: it is no click.
+          if (
+            this.app.getState() !== FlippingState.FLIPPING &&
+            this.app.getCurrentPageIndex() === this.touchPoint.page
+          ) {
+            if (this.swipeDirection(dx) === 'prev') this.app.flipPrev(corner);
+            else this.app.flipNext(corner);
           }
           isSwipe = true;
         }

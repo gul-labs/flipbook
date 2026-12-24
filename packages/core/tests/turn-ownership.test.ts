@@ -10,7 +10,7 @@
  */
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
-import type { PageFlip } from '@gullabs/flipbook-core';
+import { PageFlip } from '@gullabs/flipbook-core';
 import { HTMLPageCollection } from '../src/Collection/HTMLPageCollection';
 import { REPLACE_PAGES } from '../src/internal';
 import { testPage, testRender } from './engine-access';
@@ -195,6 +195,105 @@ describe('releasing a drag does not take over a turn started during it', () => {
       state: 'read',
       page: 0,
     });
+  });
+});
+
+describe('releasing a swipe turns the page the pointer was on, and no other', () => {
+  /** Press at the right edge and drag 60 px left; `release` then swipes to next. */
+  const swipe = (options: Parameters<typeof makeHtmlBook>[0] = {}) => {
+    const { book } = makeBook({ pageCount: 10, flippingTime: 600, ...options });
+    const el = book.getBlockElement();
+    const rect = book.getBoundsRect();
+    const x = rect.left + rect.width - 5;
+    const y = rect.top + 5;
+    const flips = recordFlips(book);
+    const move = (dx: number): void => pointer(el, 'pointermove', x - dx, y + 5);
+
+    pointer(el, 'pointerdown', x, y);
+    move(60);
+    expect(book.getState()).toBe('user_fold');
+    return { book, flips, move, release: () => pointer(el, 'pointerup', x - 60, y + 5) };
+  };
+
+  test('released while a programmed turn runs: that turn is the only one', () => {
+    const { book, flips, release } = swipe();
+    expect(book.flipToPage(3)).toBe(true);
+    tick(16);
+    tick(300);
+    expect({ state: book.getState(), flips: [...flips] }).toEqual({ state: 'flipping', flips: [] });
+
+    release();
+    settle();
+    expect({ state: book.getState(), flips }).toEqual({ state: 'read', flips: [3] });
+  });
+
+  test('released after the programmed turn has landed: still the only one', () => {
+    const { book, flips, release } = swipe();
+    // No pointer event between the turn and the release.
+    book.flipToPage(3);
+    settle();
+    expect({ state: book.getState(), flips: [...flips] }).toEqual({ state: 'read', flips: [3] });
+
+    release();
+    settle();
+    expect(flips).toEqual([3]);
+  });
+
+  test('a press refused inside an instant jump is no swipe afterwards', () => {
+    const { book } = makeBook({ pageCount: 10, flippingTime: 600 });
+    const el = book.getBlockElement();
+    const rect = book.getBoundsRect();
+    const x = rect.left + rect.width - 5;
+    const y = rect.top + 5;
+    const flips: number[] = [];
+    book.on('flip', (e) => {
+      flips.push(e.data.page);
+      if (e.data.page === 3) pointer(el, 'pointerdown', x, y);
+    });
+
+    book.turnToPage(3);
+    pointer(el, 'pointermove', x - 60, y + 5);
+    pointer(el, 'pointerup', x - 60, y + 5);
+    settle();
+    expect(flips).toEqual([3]);
+
+    // Only that press was refused. The next one is a swipe like any other.
+    pointer(el, 'pointerdown', x, y);
+    pointer(el, 'pointermove', x - 60, y + 5);
+    pointer(el, 'pointerup', x - 60, y + 5);
+    settle();
+    expect(flips).toEqual([3, 4]);
+  });
+
+  test('control: an uninterrupted swipe turns one page', () => {
+    const { flips, release } = swipe();
+    release();
+    settle();
+    expect(flips).toEqual([1]);
+  });
+
+  test('control: a drag that goes on after the programmed turn swipes from there', () => {
+    const { book, flips, move, release } = swipe();
+    book.flipToPage(3);
+    settle();
+    move(70); // folds the leaf of page 3, under the reader's finger
+    expect(book.getState()).toBe('user_fold');
+
+    release();
+    settle();
+    expect({ state: book.getState(), flips }).toEqual({ state: 'read', flips: [3, 4] });
+  });
+
+  test('control: a swipe that caught the leaf of a running turn turns it', () => {
+    const { book, flips, move, release } = swipe();
+    book.flipNext();
+    tick(16);
+    tick(100);
+    move(70); // the leaf is the pointer's again
+    expect(book.getState()).toBe('user_fold');
+    release();
+    settle();
+    expect(flips).toEqual([1]);
   });
 });
 
@@ -794,6 +893,194 @@ describe('where the barrier ends', () => {
       expect(book.flipNext()).toBe(true);
     });
   }
+});
+
+describe('the barrier refuses a request before looking at it', () => {
+  const requests = [
+    ['turnToPage(6)', (book: PageFlip) => book.turnToPage(6), undefined],
+    ['flipToPage(6)', (book: PageFlip) => book.flipToPage(6), false],
+    // No page of any book, and still not judged here: outside the barrier both
+    // methods throw for these.
+    ['turnToPage(-1)', (book: PageFlip) => book.turnToPage(-1), undefined],
+    ['turnToPage(NaN)', (book: PageFlip) => book.turnToPage(Number.NaN), undefined],
+    ['flipToPage(-1)', (book: PageFlip) => book.flipToPage(-1), false],
+    ['flipToPage(1.5)', (book: PageFlip) => book.flipToPage(1.5), false],
+    ['flipNext()', (book: PageFlip) => book.flipNext(), false],
+    ['flipPrev()', (book: PageFlip) => book.flipPrev(), false],
+    ['turnToNextPage()', (book: PageFlip) => book.turnToNextPage(), false],
+    ['turnToPrevPage()', (book: PageFlip) => book.turnToPrevPage(), false],
+  ] as const;
+
+  for (const [name, request, answer] of requests) {
+    test(`${name} from \`read\` while five pages become seven`, () => {
+      const { book } = midTurn(5);
+      const reasons = recordRejections(book);
+      const answers: unknown[] = [];
+      onFirstRead(book, () => {
+        answers.push(request(book));
+      });
+      expect(
+        errorOf(() => {
+          book.updateFromHtml(makePages(7));
+        }),
+      ).toBeUndefined();
+      expect({ answers, reasons, page: book.getCurrentPageIndex() }).toEqual({
+        answers: [answer],
+        reasons: ['superseded'],
+        page: 0,
+      });
+    });
+  }
+
+  test('control: outside the barrier a page the book does not have still throws', () => {
+    const { book } = makeBook({ pageCount: 5 });
+    for (const page of [6, -1, Number.NaN]) {
+      expect(() => book.turnToPage(page)).toThrow(/page/i);
+      expect(() => book.flipToPage(page)).toThrow(/page/i);
+    }
+  });
+
+  test('a click released inside a jump is superseded, not disabled', () => {
+    const { book } = makeBook({ pageCount: 8, flipOnClick: 'never' });
+    const { left, top } = book.getBoundsRect();
+    const at = { x: left + 5, y: top + 100 };
+    const reasons = recordRejections(book);
+    book.startUserTouch(at);
+    book.once('flip', () => {
+      book.userStop(at);
+    });
+    book.turnToPage(3);
+    expect(reasons).toEqual(['superseded']);
+
+    book.startUserTouch(at);
+    book.userStop(at);
+    expect(reasons).toEqual(['superseded', 'disabled']);
+  });
+});
+
+describe('`ready` and `loaded` each describe the book as it is when they fire', () => {
+  for (const [name, open] of [
+    ['loadFromHTML', (book: PageFlip) => book.loadFromHTML(makePages(5))],
+    [
+      'updateFromHtml into an empty shell',
+      (book: PageFlip) => {
+        book.loadFromHTML([]);
+        book.updateFromHtml(makePages(5));
+      },
+    ],
+    [
+      'replacePages into an empty shell',
+      (book: PageFlip) => {
+        book.loadFromHTML([]);
+        replacePages(book, 5);
+      },
+    ],
+  ] as const) {
+    test(`a ready listener turns to page 2 during ${name}`, () => {
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      const book = new PageFlip(host, { width: 200, height: 300, sizing: 'fixed' });
+      cleanups.push(() => {
+        book.destroy();
+        host.remove();
+      });
+      const seen: unknown[] = [];
+      book.on('ready', ({ data }) => {
+        seen.push(['ready', data.page, data.visiblePages]);
+        book.turnToPage(2);
+      });
+      book.on('loaded', ({ data }) => seen.push(['loaded', data.page, data.visiblePages]));
+      open(book);
+      expect(seen).toEqual([
+        ['ready', 0, [0]],
+        ['loaded', 2, book.getVisiblePages()],
+      ]);
+      expect(book.getVisiblePages()).toContain(2);
+    });
+  }
+});
+
+describe('a load made while an older load is adopting its pages', () => {
+  let onConnect: (() => void) | null = null;
+
+  beforeAll(() => {
+    customElements.define(
+      'connecting-page',
+      class extends HTMLElement {
+        connectedCallback(): void {
+          const run = onConnect;
+          onConnect = null;
+          run?.();
+        }
+      },
+    );
+  });
+
+  /** Three pages; the middle one runs `action` when it is put into the book. */
+  const pagesThat = (action: () => void): HTMLElement[] => {
+    const items = makePages(3);
+    items[1] = document.createElement('connecting-page');
+    onConnect = action;
+    return items;
+  };
+
+  const inBook = (book: PageFlip): HTMLElement[] =>
+    Array.from(book.getBlockElement().children).filter(
+      (el): el is HTMLElement => el instanceof HTMLElement && el.classList.contains('stf__item'),
+    );
+
+  for (const [name, nested, announced] of [
+    [
+      'loadFromHTML',
+      (book: PageFlip, items: HTMLElement[]) => book.loadFromHTML(items),
+      ['loaded 5'],
+    ],
+    [
+      'updateFromHtml',
+      (book: PageFlip, items: HTMLElement[]) => book.updateFromHtml(items),
+      ['pagesChanged 5'],
+    ],
+  ] as const) {
+    test(`the newer ${name} wins and the older load leaves nothing behind`, () => {
+      const { book, host } = makeBook({ pageCount: 4 });
+      const events: string[] = [];
+      book.on('loaded', (e) => events.push(`loaded ${e.data.pageCount}`));
+      book.on('pagesChanged', (e) => events.push(`pagesChanged ${e.data.pageCount}`));
+
+      const newer = makePages(5);
+      const older = pagesThat(() => {
+        nested(book, newer);
+      });
+      book.loadFromHTML(older);
+
+      expect({ events, count: book.getPageCount() }).toEqual({ events: announced, count: 5 });
+      expect(inBook(book)).toEqual(newer);
+      expect(book.getBlockElement().isConnected).toBe(true);
+      expect(host.querySelectorAll('.stf__block')).toHaveLength(1);
+      expect(host.querySelectorAll('.stf__wrapper')).toHaveLength(1);
+      // Handed back undressed, and not lost with the discarded block.
+      for (const item of older) {
+        expect(item.parentElement).toBe(host);
+        expect(item.className).not.toMatch(/stf__|--/);
+      }
+
+      book.turnToPage(4);
+      expect(book.getCurrentPageIndex()).toBe(4);
+      book.destroy();
+      expect(host.classList.contains('stf__parent')).toBe(false);
+    });
+  }
+
+  test('destroy() from there leaves the host clean', () => {
+    const { book, host } = makeBook({ pageCount: 4 });
+    const older = pagesThat(() => {
+      book.destroy();
+    });
+    book.loadFromHTML(older);
+    expect(host.querySelector('.stf__block')).toBeNull();
+    expect(host.classList.contains('stf__parent')).toBe(false);
+    expect(older.map((item) => item.parentElement)).toEqual([host, host, host]);
+  });
 });
 
 describe('a throwing listener does not decide what the engine finishes', () => {

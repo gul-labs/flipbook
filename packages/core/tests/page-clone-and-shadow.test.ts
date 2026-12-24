@@ -207,6 +207,40 @@ describe('the fold copy joins no radio group and no form', () => {
     expect(fields()).toEqual(['i', 't', 's']);
   });
 
+  test('nor does a page that is itself a field', () => {
+    const { host, book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
+    const form = document.createElement('form');
+    host.replaceWith(form);
+    form.append(host);
+    const field = document.createElement('textarea');
+    field.name = 'note';
+    field.value = 'hello';
+    app.updateFromHtml([field, ...pages.slice(1)]);
+
+    void app.flipNext();
+    const copies = [...app.getBlockElement().querySelectorAll('textarea')].filter(
+      (el) => el !== field,
+    );
+    expect(copies, 'no fold copy: this turn proves nothing').toHaveLength(1);
+    expect(new FormData(form).getAll('note')).toEqual(['hello']);
+
+    app.cancelTurn();
+    expect(field.name).toBe('note');
+  });
+
+  test('a page that is itself a custom element keeps its `name` on the copy', () => {
+    const { book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
+    const icon = document.createElement('my-icon');
+    icon.setAttribute('name', 'heart');
+    app.updateFromHtml([icon, ...pages.slice(1)]);
+
+    void app.flipNext();
+    const names = [...app.getBlockElement().querySelectorAll('my-icon')].map((el) =>
+      el.getAttribute('name'),
+    );
+    expect(names).toEqual(['heart', 'heart']);
+  });
+
   test('`name` survives on a custom element, where it is content', () => {
     const { book: app, pages } = book({ pageCount: 4, flippingTime: 400 });
     pages[0]!.innerHTML = '<my-icon name="heart"></my-icon><details name="d" open></details>';

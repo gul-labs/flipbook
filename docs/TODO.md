@@ -83,6 +83,12 @@ a design decision, or is riskier than the defect.
       cancelled.** The placeholder is a `<div>`, so a component page remounts
       when the window moves, which reloads the pages. Children that are plain host
       elements (`<div>`, `<section>`) are not affected.
+- [ ] **FB-D9 A load started by a page's own `connectedCallback`** while the
+      engine adopts the pages (`UI` constructor and `updateItems` loops) can
+      leave a page outside the book, or old pages beside new ones, when it
+      reuses the same page elements or interrupts `updateFromHtml`. The loops
+      need to stop once the load is superseded. Start such a load from an engine
+      event or a timer instead.
 
 ---
 

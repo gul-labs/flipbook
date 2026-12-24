@@ -497,7 +497,7 @@ export class PageFlip extends EventObject {
       // seam nothing in-tree calls today — but an invariant held by two of three
       // paths is not an invariant.
       if (!this.readyAnnounced && pageCount > 0) {
-        this.announceLoad(generation, this.snapshot());
+        this.announceLoad(generation);
       }
 
       this.dispatchPagesChanged(generation);
@@ -510,11 +510,12 @@ export class PageFlip extends EventObject {
    * @internal Wiring seam for HTML load and any future renderer. Not part of
    * the supported API; it may change in a minor release. Use `loadFromHTML`.
    */
-  public [ATTACH_MODE](ui: UI, render: Render, pages: PageCollection): void {
-    // Mode attachment is the boundary a stale async load must not cross.
-    const generation = this.nextGeneration();
-
-    if (this.destroyed) {
+  public [ATTACH_MODE](ui: UI, render: Render, pages: PageCollection, generation: number): void {
+    // Mode attachment is the boundary a stale load must not cross. Building the
+    // UI adopted the caller's nodes, and a custom element among them runs its
+    // `connectedCallback` right there: it may have loaded another book, or
+    // destroyed this one. Then what was built here is handed back.
+    if (this.superseded(generation)) {
       ui.destroy();
       render.stop();
       return;
@@ -641,14 +642,13 @@ export class PageFlip extends EventObject {
     // Both events now carry the full snapshot.
     ui.update();
 
-    // Read the resolved index HERE, not at `show()` time. It is not the clamped
-    // request either — in landscape `show(1)` settles on spread [0, 1], whose
-    // canonical index is 0 — and `ui.update()` above can still change the
-    // orientation (the host is often measured only after the load), which
-    // re-resolves the spread. What the book actually shows is the only version
-    // a consumer can trust.
-    const snapshot = this.snapshot();
-
+    // The announcement reads the resolved index itself, not one taken at
+    // `show()` time. It is not the clamped request either — in landscape
+    // `show(1)` settles on spread [0, 1], whose canonical index is 0 — and
+    // `ui.update()` above can still change the orientation (the host is often
+    // measured only after the load), which re-resolves the spread. What the book
+    // actually shows is the only version a consumer can trust.
+    //
     // MAJOR 3. The generation guard the deleted `dispatchCollectionChange`
     // carried has to survive its deletion.
     //
@@ -674,24 +674,26 @@ export class PageFlip extends EventObject {
     // So an empty load defers, and `updateFromHtml` announces when the pages
     // actually arrive (see `openingFresh` there). A genuinely empty book never
     // announces, which is honest: there is nothing to be ready with.
-    if (snapshot.pageCount > 0) this.announceLoad(generation, snapshot);
+    this.announceLoad(generation);
   }
 
   /**
    * Emit `ready` (once per engine) and `loaded` (once per load), unless a
-   * listener has already superseded this load.
+   * listener has already superseded this load. An empty book is not announced.
+   *
+   * Each event takes its own snapshot: a `ready` listener may turn the page.
    */
-  private announceLoad(generation: number, snapshot: BookSnapshot): void {
-    if (snapshot.pageCount === 0 || this.superseded(generation)) return;
+  private announceLoad(generation: number): void {
+    if (this.getPageCount() === 0 || this.superseded(generation)) return;
 
     if (!this.readyAnnounced) {
       this.readyAnnounced = true;
-      this.dispatch('ready', snapshot);
+      this.dispatch('ready', this.snapshot());
       if (this.superseded(generation)) return;
     }
 
     this.pendingLoad = false;
-    this.dispatch('loaded', snapshot);
+    this.dispatch('loaded', this.snapshot());
   }
 
   /** Claim the next generation; the caller's continuation must still match it. */
@@ -755,11 +757,11 @@ export class PageFlip extends EventObject {
 
     // Before `new UI(...)`, for the same reason: a load that a `read` listener
     // has superseded must not have moved the caller's nodes.
-    this.swapPages(() => {
+    this.swapPages((generation) => {
       const ui = new UI(this.block, this, this.setting, items);
       const render = new Render(this, this.setting, ui.getDistElement());
       const pages = new HTMLPageCollection(this, render, ui.getDistElement(), items);
-      this[ATTACH_MODE](ui, render, pages);
+      this[ATTACH_MODE](ui, render, pages, generation);
     });
   }
 
@@ -875,7 +877,7 @@ export class PageFlip extends EventObject {
         // SUPERSEDES the outer `loaded` — leaving a book that has pages and was
         // never announced at all. `pendingLoad` covers both, because both are
         // "a load reached the announcement point and did not get to finish".
-        if (this.pendingLoad) this.announceLoad(generation, this.snapshot());
+        if (this.pendingLoad) this.announceLoad(generation);
       }
 
       this.dispatchPagesChanged(generation);
@@ -1284,15 +1286,17 @@ export class PageFlip extends EventObject {
   public turnToPage(page: number): void {
     const pages = this.pagesOrThrow;
 
+    // Nested inside another jump or a swap: the outer one wins (B5). Asked BEFORE
+    // the page is checked, for every value of it: during a swap `pages` is the
+    // outgoing collection, and its page count says nothing about the new book.
+    if (this.refusedByBarrier()) return;
+
     if (page < 0 || page >= pages.getPageCount()) {
       throw new PageFlipError(`Invalid page: ${page}`, 'INVALID_PAGE');
     }
     if (pages.getSpreadIndexByPage(page) === null) {
       throw new PageFlipError(`Page ${page} not in spread`, 'PAGE_NOT_IN_SPREAD');
     }
-
-    // Nested inside another jump's window: the outer jump wins (B5).
-    if (this.refusedByBarrier()) return;
 
     this.runInstantTurn(() => {
       this.pages?.show(page);
@@ -1345,6 +1349,9 @@ export class PageFlip extends EventObject {
    * because it is a policy about *clicks*, and only this path has one.
    */
   private requestUserTurn(pos: Point): void {
+    // Before the policy, which tests the point against the outgoing geometry.
+    if (this.refusedByBarrier()) return;
+
     const flip = this.flipController;
 
     // All three states, and `'never'` was the point of the rename: the old
@@ -1841,8 +1848,9 @@ export class PageFlip extends EventObject {
    */
   public startUserTouch(pos: Point): void {
     // A drag is a turn request too, and one made inside an instant jump or a
-    // swap is refused like the rest (B5).
-    if (this.refusedByBarrier()) return;
+    // swap is refused like the rest (B5). The UI has to forget the press as
+    // well, or it takes the release for a swipe.
+    if (this.refusedByBarrier()) return this.ui?.[DROP_POINTER_GESTURE]();
 
     this.mousePosition = pos; // Save touch position
     this.isUserTouch = true;
