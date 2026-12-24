@@ -1073,10 +1073,17 @@ describe('a load made while an older load is adopting its pages', () => {
 
   test('destroy() from there leaves the host clean', () => {
     const { book, host } = makeBook({ pageCount: 4 });
+    // Caught here: a throwing `connectedCallback` is reported, not rethrown.
+    let thrown: unknown = null;
     const older = pagesThat(() => {
-      book.destroy();
+      try {
+        book.destroy();
+      } catch (error: unknown) {
+        thrown = error;
+      }
     });
     book.loadFromHTML(older);
+    expect(thrown).toBeNull();
     expect(host.querySelector('.stf__block')).toBeNull();
     expect(host.classList.contains('stf__parent')).toBe(false);
     expect(older.map((item) => item.parentElement)).toEqual([host, host, host]);

@@ -396,7 +396,9 @@ export class UI {
     engines.splice(engines.indexOf(this), 1);
     const survivor = engines[engines.length - 1];
     if (survivor) {
-      survivor.applyHostSize();
+      // Unless a page destroyed the engine while this very load was adopting it:
+      // then the survivor is half built, and is taken down next.
+      if (!survivor.app.isDestroyed()) survivor.applyHostSize();
       return;
     }
 
