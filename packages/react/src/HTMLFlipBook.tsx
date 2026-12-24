@@ -28,6 +28,7 @@ import {
   type FlipbookEventMap,
 } from '@gullabs/flipbook-core';
 import { createPortal } from 'react-dom';
+import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
 import type { FlipBookHandle, HTMLFlipBookProps, LiveRegionInfo, PageOrientation } from './types';
 
 const ENGINE_SETTING_KEYS = [
@@ -377,6 +378,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const rootRef = useRef<HTMLDivElement>(null);
     const controlsRef = useRef<HTMLDivElement>(null);
     const engineRef = useRef<PageFlip | null>(null);
+    /** Puts the engine's classes back after React rewrites a leaf's `class`. */
+    const leafClasses = useRef<LeafClassGuard | null>(null);
     const onPagesChangedHold = useRef(onPagesChanged);
     onPagesChangedHold.current = onPagesChanged;
     /**
@@ -480,6 +483,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const retireIfDestroyed = useCallback((engine: PageFlip): boolean => {
       if (!engine.isDestroyed()) return false;
       retiredRef.current = true;
+      leafClasses.current?.stop();
       loadedNodes.current = null;
       if (engineRef.current === engine) {
         engineRef.current = null;
@@ -621,21 +625,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const settings = pickSettings(props);
     const remountKey = remountKeyOf(props);
 
-    /**
-     * D15. One failure contract for all four.
-     *
-     * `flipNext`/`flipPrev` returned `boolean` and never threw, while
-     * `turnToPage`/`flipToPage` threw AFTER mount and were silent no-ops
-     * BEFORE it — so the same call was an uncaught exception that took down the
-     * React tree, or nothing at all, depending on timing the caller cannot see.
-     * The repo's own example app used three of the four at once, which is the
-     * honest signal that nothing was primary.
-     *
-     * The ref is the escape hatch; `page` + `onPageChange` is the primary path.
-     * A refusal is reported through `onTurnRejected` like every other refusal,
-     * so the boolean is a convenience rather than the only channel. The CORE
-     * keeps its throw, where a caller can catch it.
-     */
     /** Counts engine events, so that `askEngine` can tell whether one fired. */
     const engineEvents = useRef(0);
     /**
@@ -667,8 +656,24 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       [],
     );
 
+    /**
+     * D15. One failure contract for all four.
+     *
+     * `flipNext`/`flipPrev` returned `boolean` and never threw, while
+     * `turnToPage`/`flipToPage` threw AFTER mount and were silent no-ops
+     * BEFORE it — so the same call was an uncaught exception that took down the
+     * React tree, or nothing at all, depending on timing the caller cannot see.
+     * The repo's own example app used three of the four at once, which is the
+     * honest signal that nothing was primary.
+     *
+     * The ref is the escape hatch; `page` + `onPageChange` is the primary path.
+     * A refusal is reported through `onTurnRejected` like every other refusal,
+     * so the boolean is a convenience rather than the only channel. The CORE
+     * keeps its throw, where a caller can catch it.
+     */
     const runHandle = useCallback(
       (page: number, animate: boolean): boolean => {
+        leafClasses.current?.flush();
         const engine = engineRef.current;
         const destroyed = retiredRef.current || engine?.isDestroyed() === true;
         if (!engine || destroyed || engine.getPageCount() <= 0) {
@@ -715,6 +720,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     );
 
     const runRelative = useCallback((direction: 'next' | 'prev', corner?: FlipCorner): boolean => {
+      leafClasses.current?.flush();
       const engine = engineRef.current;
       // P3. `isDestroyed()` as well as a null ref. A consumer who calls
       // `pageFlip()!.destroy()` WITHOUT unmounting leaves `engineRef` set, and
@@ -745,6 +751,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     const handle: FlipBookHandle = useMemo(
       () => ({
         pageFlip: () => {
+          leafClasses.current?.flush();
           const engine = engineRef.current;
           if (!engine || engine.isDestroyed()) return null;
           return engine;
@@ -1059,6 +1066,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       );
       retiredRef.current = false;
       engineRef.current = engine;
+      const guard = guardLeafClasses(engine);
+      leafClasses.current = guard;
       handlersBoundRef.current = false;
       firstControlledApply.current = true;
       bindHandlers(engine);
@@ -1081,6 +1090,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         if (engine.getPageCount() > 0) {
           resume.current = { key: remountKey, page: engine.getCurrentPageIndex() };
         }
+        guard.stop();
         engine.destroy();
 
         // Put the leaves back under the block React still records as their
@@ -1107,6 +1117,14 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       // Recreate only when constructor-level layout identity changes.
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [remountKey, openAt, bindHandlers]);
+
+    // Every commit, and before the effects below. New settings abandon a turn
+    // and a new `page` starts one, both in this task: the observer would come
+    // too late to learn that the first took `--shown` off a leaf this commit
+    // rewrote. The handle flushes before it starts a turn for the same reason.
+    useEffect(() => {
+      leafClasses.current?.flush();
+    });
 
     useEffect(() => {
       const engine = engineRef.current;
@@ -1225,6 +1243,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         applyingControlled.current = controlledPage;
       }
       arrivingNodes.current = nodes;
+      // Before the load, so that a leaf it releases is no longer watched when
+      // the engine takes its classes off.
+      leafClasses.current?.watch(nodes);
       try {
         engine.updateFromHtml(nodes);
       } finally {
