@@ -89,7 +89,7 @@ const turnsAnimate = (engine: PageFlip): boolean => {
 interface Rescue {
   /** Whether the focus has been anywhere but on the pages of this book since. */
   cancelled: boolean;
-  /** What it went to on a page that was in sight then, if it went there last. */
+  /** What it last went to on one of them, unless that page was away already. */
   arrived: Element | null;
   /** Stop listening. */
   stop: () => void;
@@ -693,7 +693,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * - or from nothing, if a page had it at the turn and nothing but the pages
      *   have had it since, in any tree around the book. Also if the book is back on
      *   that page: the browser does not give back what it took. But not if it went
-     *   to a page in sight, which still is: only the consumer took it from there.
+     *   to a page that is in sight now, and was not away then: only the consumer
+     *   took it from there. The page may have been too new for the engine then.
      *
      * It never focuses anything but its own root: what the consumer does in
      * `focus` and `blur` listeners would answer that.
@@ -716,6 +717,24 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (index !== -1) return engine.getVisiblePages().includes(index);
       return waiting.current?.hides(element) === true ? false : null;
     }, []);
+    /**
+     * A page that the ENGINE shows is never `inert` for longer than the engine
+     * call that made it visible: every event that can tell of one comes here,
+     * before the consumer hears of it and may want to focus something there. The
+     * `inert` effect comes with the next render, which can be too late.
+     *
+     * It only ever takes `inert` off. Putting it on a page that is away can blur
+     * something, and waits for that effect.
+     */
+    const openVisible = useCallback((engine: PageFlip): void => {
+      if (engine.isDestroyed()) return;
+      const pagesNow = pagesIn(engine);
+      for (const index of engine.getVisiblePages()) {
+        const page = pagesNow[index];
+        // Not one that the consumer has loaded: its attributes are not ours.
+        if (page && leafHomes.current.has(page)) dropAttribute(page, 'inert');
+      }
+    }, []);
     /** Hear and do nothing more about the last turn. */
     const dropRescue = useCallback((): void => {
       rescue.current?.stop();
@@ -730,7 +749,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const follow = (): void => {
         const now = focusIn(trees) ?? null;
         if (!isOnPage(now)) own.cancelled = true;
-        else own.arrived = isInSight(now) === true ? now : null;
+        else own.arrived = isInSight(now) === false ? null : now;
       };
       // To a shadow host around the book, which no `focusin` tells of.
       const leave = (event: Event): void => {
@@ -1505,6 +1524,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           // effect that holds the book to `page` would not run: it has to.
           if (applyingControlled.current === null) setControlledRetry((n) => n + 1);
           setPageCount(e.data.pageCount);
+          openVisible(flip);
           try {
             if (held.current !== null) return;
             const target = applyingControlled.current;
@@ -1525,6 +1545,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           firstControlledApply.current = true;
           // Drives how many leaves count as "on screen".
           setOrientation(e.data.orientation === 'portrait' ? 'portrait' : 'landscape');
+          openVisible(flip);
           const send = (): void =>
             notify('onChangeOrientation', { orientation: flip.getOrientation() });
           if (held.current === null) send();
@@ -1548,6 +1569,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
             }
           }
           if (e.data.state === 'read' && swapWaiting.current) setReloads((n) => n + 1);
+          // A rotation ends a turn with the pages of the new orientation.
+          openVisible(flip);
           notify('onChangeState', e.data);
         });
         flip.on('ready', () => {
@@ -1574,6 +1597,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           // collection refused it. `getCurrentPageIndex()` is the one value that
           // is true on both paths.
           setEnginePage(flip.getCurrentPageIndex());
+          openVisible(flip);
           announce('onPagesChanged');
         });
         flip.on('turnRejected', (e: WidgetEvent<FlipbookEventMap['turnRejected']>) => {
@@ -1583,7 +1607,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           notify('onTurnProgress', e.data);
         });
       },
-      [notify, reportRejection, followBlock, recordFocus],
+      [notify, reportRejection, followBlock, recordFocus, openVisible],
     );
 
     useEffect(() => {
@@ -2072,13 +2096,15 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         if (visible.has(index) || (kept && holds(node, kept))) dropAttribute(node, 'inert');
         else makeInert(node);
       });
+      // A custom element hears of that at once, and may have turned the book.
+      openVisible(engine);
 
       // Before the effects of the render that follows: a control on the page turned
       // to may take the focus as it is mounted. And the nodes are the consumer's.
       return () => {
         for (const node of nodes) dropAttribute(node, 'inert');
       };
-    }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus]);
+    }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus, openVisible]);
 
     useEffect(() => {
       const engine = engineRef.current;
