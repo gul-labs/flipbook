@@ -120,3 +120,19 @@ for (const { layout, width } of [
     }
   }
 }
+
+test('a turn made by the control that loses the focus wins', async ({ lab }) => {
+  await lab.open({ count: 6, controlledFrom: 0, props: { flippingTime: 200 } }, 'real');
+  const control = lab.page.getByRole('button', { name: 'go 0' });
+  await control.focus();
+  await control.evaluate((button) => {
+    const turn = () => void window.lab.book().turnToPage(3);
+    button.addEventListener('blur', turn, { once: true });
+    window.lab.changes.length = 0;
+    window.lab.book().flipNext();
+  });
+  await expect.poll(() => lab.at()).toBe(3);
+  await expect(lab.page.locator('[data-n="0"]')).toHaveAttribute('inert');
+  expect(await lab.page.evaluate(() => window.lab.changes)).toEqual([1, 3]);
+  await expect(lab.page.locator('#root > *')).toBeFocused();
+});

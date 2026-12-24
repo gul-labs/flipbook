@@ -282,3 +282,36 @@ test('an observer that shows hidden pages does not hang the tab', async ({ lab }
     await lab.page.evaluate(() => (window as unknown as { undone: number }).undone),
   ).toBeLessThan(2000);
 });
+
+test('turning on steadily never leaves the reader on a blank page', async ({ lab }) => {
+  await lab.open({ ...lazy, count: 16 }, 'real');
+  await lab.page.evaluate(() => {
+    const counts = { run: 0, longest: 0, turns: 0 };
+    Object.assign(window, { counts });
+    const look = (): void => {
+      const engine = window.lab.book().pageFlip()!;
+      const blank = engine
+        .getVisiblePages()
+        .some((page) => engine.getPageElement(page)!.textContent === '');
+      counts.run = blank ? counts.run + 1 : 0;
+      counts.longest = Math.max(counts.longest, counts.run);
+      requestAnimationFrame(look);
+    };
+    window.lab.changes.length = 0;
+    requestAnimationFrame(look);
+  });
+  for (let turn = 0; turn < 9; turn += 1) {
+    await lab.flipNext();
+    await lab.page.waitForTimeout(150);
+  }
+  await lab.page.waitForTimeout(700);
+  const [longest, turns] = await lab.page.evaluate(() => [
+    (window as unknown as { counts: { longest: number } }).counts.longest,
+    window.lab.changes.length,
+  ]);
+  // One frame in which React has yet to render. A loaded machine takes a few;
+  // the pages used to be blank for the rest of the run, some 60 frames.
+  expect(longest).toBeLessThanOrEqual(5);
+  // 5 in 3.2.3.
+  expect(turns).toBeGreaterThanOrEqual(6);
+});

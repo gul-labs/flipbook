@@ -8,6 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
+  createElement,
   createRef,
   forwardRef,
   Profiler,
@@ -26,6 +27,7 @@ import { flushSync } from 'react-dom';
 import { act, cleanup, render } from '@testing-library/react';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { FlipBookHandle } from '@gullabs/react-flipbook';
+import { waitingPages } from '../src/waitingPages';
 
 const PORTRAIT = 300;
 const LANDSCAPE = 900;
@@ -204,8 +206,10 @@ test('a drag begun as the window moves keeps hold of the page', () => {
   );
   frames();
 
+  // To a page the engine holds. This used to jump to a placeholder, and the drag
+  // then kept the reader on a blank page for as long as it was held.
   act(() => {
-    ref.current!.turnToPage(2);
+    ref.current!.turnToPage(1);
     engineOf(ref).startUserTouch({ x: 240, y: 290 });
     engineOf(ref).userMove({ x: 180, y: 280 }, false);
   });
@@ -216,8 +220,78 @@ test('a drag begun as the window moves keeps hold of the page', () => {
   });
   frames();
 
-  expect(engineOf(ref).getCurrentPageIndex()).toBe(3);
+  expect(engineOf(ref).getCurrentPageIndex()).toBe(2);
+  expect(held(ref)).toBe('-123--');
+});
+
+/** Whether the reader looks at a placeholder. */
+const blank = (ref: BookRef): boolean =>
+  engineOf(ref)
+    .getVisiblePages()
+    .some((page) => engineOf(ref).getPageElement(page)!.textContent === '');
+
+test('a blank page is not kept for a drag begun on it', () => {
+  const ref = newRef();
+  render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {components(6)}
+    </HTMLFlipBook>,
+  );
+  frames();
+  const drag = (): void => {
+    engineOf(ref).startUserTouch({ x: 240, y: 290 });
+    engineOf(ref).userMove({ x: 180, y: 280 }, false);
+  };
+  // Only in one task: React fills the page before a real pointer gets to move.
+  act(() => {
+    ref.current!.turnToPage(3);
+    drag();
+  });
   expect(held(ref)).toBe('--234-');
+  expect(engineOf(ref).getState()).toBe('read');
+
+  act(drag);
+  act(() => engineOf(ref).userMove({ x: 20, y: 280 }, false));
+  act(() => engineOf(ref).userStop({ x: 20, y: 280 }));
+  frames();
+  expect(engineOf(ref).getCurrentPageIndex()).toBe(4);
+});
+
+describe.each([
+  { orientation: 'portrait', width: PORTRAIT },
+  { orientation: 'landscape', width: LANDSCAPE },
+])('turning on before the book rests, in $orientation', ({ width }) => {
+  test.each([
+    { lazyRadius: 1, least: 6 },
+    { lazyRadius: 2, least: 7 },
+    { lazyRadius: 3, least: 8 },
+  ])('never stays on a blank page (radius $lazyRadius)', ({ lazyRadius, least }) => {
+    blockWidth = width;
+    const ref = newRef();
+    const moves: number[] = [];
+    render(
+      <HTMLFlipBook
+        {...base}
+        lazyRadius={lazyRadius}
+        ref={ref}
+        onPageChange={({ page }) => moves.push(page)}
+      >
+        {components(24)}
+      </HTMLFlipBook>,
+    );
+    frames();
+    moves.length = 0;
+    for (let turn = 0; turn < 9; turn += 1) {
+      act(() => void ref.current!.flipNext());
+      expect(blank(ref)).toBe(false);
+      frames(5);
+      expect(blank(ref)).toBe(false);
+    }
+    frames();
+    expect(blank(ref)).toBe(false);
+    // 5 of the 9 in 3.2.3, which swapped the pages under every turn.
+    expect(moves.length).toBeGreaterThanOrEqual(least);
+  });
 });
 
 /**
@@ -385,18 +459,24 @@ describe.each([{ strict: false }, { strict: true }])(
       expect(held(ref)).toBe('--234----');
     });
 
-    test('for a turn that a hidden tab suspends', () => {
-      const { ref, play } = open();
+    test.each([
+      // The page before the last turn is real, so that turn goes on.
+      { lazyRadius: 2, at: 3, window: '-12345---' },
+      // It is a placeholder. The turn used to go on over it, however long.
+      { lazyRadius: 1, at: 2, window: '-123-----' },
+    ])('for a turn that a hidden tab suspends (radius $lazyRadius)', (then) => {
+      const { ref, play } = open({ lazyRadius: then.lazyRadius });
       act(() => void ref.current!.flipNext());
       frames(5);
       act(() => void ref.current!.flipNext());
       // No frames while hidden; asking for another turn lands the one before it.
       act(() => void ref.current!.flipNext());
-      expect(engineOf(ref).getState()).toBe('flipping');
+      expect(engineOf(ref).getState()).toBe(then.lazyRadius === 2 ? 'flipping' : 'read');
+      expect(blank(ref)).toBe(false);
       clock += 60_000;
       play();
-      expect(engineOf(ref).getCurrentPageIndex()).toBe(3);
-      expect(held(ref)).toBe('--234----');
+      expect(engineOf(ref).getCurrentPageIndex()).toBe(then.at);
+      expect(held(ref)).toBe(then.window);
     });
 
     test.each([
@@ -918,9 +998,11 @@ test('content far from the reader is never mounted on the way', () => {
     expect(live.size).toBeLessThanOrEqual(6);
   }
   frames();
-  expect(engineOf(ref).getCurrentPageIndex()).toBe(6);
-  expect(sorted(live)).toEqual([5, 6, 7]);
-  expect(Math.max(...everLive)).toBe(7);
+  // Two of the six turns landed the one before on a placeholder, and gave way to
+  // its page. They used to go on, and the reader saw blank pages on the way.
+  expect(engineOf(ref).getCurrentPageIndex()).toBe(4);
+  expect(sorted(live)).toEqual([3, 4, 5]);
+  expect(Math.max(...everLive)).toBe(5);
 });
 
 describe.each([{ strict: false }, { strict: true }])(
@@ -1482,4 +1564,204 @@ describe('an observer that undoes the hiding of a waiting page', () => {
     expect(waiting.style.visibility).toBe('');
     expect(strays(view.container, ref)).toBe(0);
   });
+});
+
+test('a page that writes its style on every frame stays hidden, however long', async () => {
+  const ref = newRef();
+  const view = render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {components(8)}
+    </HTMLFlipBook>,
+  );
+  frames();
+  act(() => void ref.current!.flipNext());
+  frames(5);
+  act(() => void ref.current!.flipNext());
+  const waiting = [...view.container.querySelectorAll<HTMLElement>('.stf__block > *')].find(
+    (node) => node.textContent === '2' && !node.classList.contains('stf__item'),
+  )!;
+  for (let frame = 0; frame < 250; frame += 1) {
+    waiting.style.cssText = 'opacity: 0.5';
+    waiting.removeAttribute('inert');
+    // A task, as every frame is.
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(waiting.style.display).toBe('none');
+    expect(waiting.hasAttribute('inert')).toBe(true);
+  }
+  frames();
+  expect(waiting.style.display).toBe('');
+  expect(waiting.style.opacity).toBe('0.5');
+});
+
+test('no timer outlasts the pages it was for', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const pages = [document.createElement('div'), document.createElement('div')];
+    document.body.append(...pages);
+    const waiting = waitingPages(() => {});
+    waiting.hide(pages);
+    pages[0]!.style.display = 'flex';
+    await Promise.resolve();
+    expect(pages[0]!.style.display).toBe('none');
+    expect(vi.getTimerCount()).toBe(1);
+    waiting.release([pages[0]!]);
+    expect(vi.getTimerCount()).toBe(1);
+    waiting.release();
+    expect(vi.getTimerCount()).toBe(0);
+    for (const page of pages) page.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+describe('a page with members of its own', () => {
+  class OwnMembers extends HTMLElement {
+    override get parentElement(): HTMLElement | null {
+      return null;
+    }
+    override get parentNode(): ParentNode | null {
+      return null;
+    }
+    override get isConnected(): boolean {
+      return false;
+    }
+    override contains(): boolean {
+      throw new Error('not for the binding');
+    }
+  }
+  customElements.define('own-members', OwnMembers);
+
+  test.each([{ strict: false }, { strict: true }])(
+    'survives a reload, turns and unmounting (StrictMode: $strict)',
+    ({ strict }) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ref = newRef();
+      const view = render(
+        wrapped(
+          strict,
+          <HTMLFlipBook {...base} ref={ref}>
+            {createElement('own-members', { key: 'own' }, <button type="button">0</button>)}
+            {[1, 2, 3, 4, 5].map((n) => (
+              <Page key={n} n={n} />
+            ))}
+          </HTMLFlipBook>,
+        ),
+      );
+      frames();
+      act(() => {
+        const engine = engineOf(ref);
+        const pages = Array.from({ length: 6 }, (_, i) => engine.getPageElement(i)!);
+        engine.loadFromHTML(pages);
+      });
+      frames();
+      act(() => view.getByText('0').focus());
+      act(() => void ref.current!.flipNext());
+      frames();
+      expect(document.activeElement).toBe(view.container.firstElementChild);
+      act(() => void ref.current!.flipNext());
+      frames();
+      expect(held(ref)).toBe('-123--');
+      expect(strays(view.container, ref)).toBe(0);
+      view.unmount();
+      expect(view.container.childElementCount).toBe(0);
+      expect(errors).not.toHaveBeenCalled();
+    },
+  );
+
+  /** Says that it is where it was first, whatever became of it. */
+  class StaysPut extends HTMLElement {
+    first: ParentNode | null = null;
+    override get parentNode(): ParentNode | null {
+      return this.first;
+    }
+    connectedCallback(): void {
+      this.first ??= Reflect.get(Node.prototype, 'parentNode', this) as ParentNode | null;
+    }
+    override get parentElement(): HTMLElement | null {
+      return this.parentNode as HTMLElement | null;
+    }
+    override get isConnected(): boolean {
+      return true;
+    }
+  }
+  customElements.define('stays-put', StaysPut);
+  const attached = (node: Node) => Reflect.get(Node.prototype, 'isConnected', node) as boolean;
+  const Own = forwardRef<HTMLElement>((_, ref) => createElement('stays-put', { ref }, 0));
+  Own.displayName = 'Own';
+  const rest = (...pages: number[]) => pages.map((n) => <Page key={n} n={n} />);
+  const eager = { width: 200, height: 300, flippingTime: 400, usePortrait: true };
+
+  test.each([{ reloaded: false }, { reloaded: true }])(
+    'can be removed, and is reachable then (reloaded: $reloaded)',
+    ({ reloaded }) => {
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const ref = newRef();
+      const book = (children: ReactNode) => (
+        <HTMLFlipBook {...eager} ref={ref}>
+          {children}
+        </HTMLFlipBook>
+      );
+      const view = render(book([<Own key="own" />, ...rest(1, 2, 3)]));
+      frames();
+      if (reloaded) {
+        act(() => {
+          const engine = engineOf(ref);
+          engine.loadFromHTML(Array.from({ length: 4 }, (_, i) => engine.getPageElement(i)!));
+        });
+      }
+      act(() => void ref.current!.turnToPage(2));
+      frames();
+      const page = engineOf(ref).getPageElement(0)!;
+      expect(page.hasAttribute('inert')).toBe(true);
+      view.rerender(book(rest(1, 2, 3)));
+      frames();
+      expect(attached(page)).toBe(false);
+      expect(page.hasAttribute('inert')).toBe(false);
+      view.unmount();
+      expect(errors).not.toHaveBeenCalled();
+    },
+  );
+
+  test('is not hidden any more once it has left', () => {
+    const ref = newRef();
+    render(
+      <HTMLFlipBook {...base} ref={ref}>
+        {[<Own key="own" />, ...rest(1, 2, 3, 4, 5)]}
+      </HTMLFlipBook>,
+    );
+    frames();
+    const page = engineOf(ref).getPageElement(0)!;
+    act(() => void ref.current!.turnToPage(3));
+    expect(attached(page)).toBe(false);
+    expect(page.style.display).toBe('');
+    expect(page.hasAttribute('inert')).toBe(false);
+  });
+});
+
+test.each([
+  { when: 'at once', jumps: [3], unmount: false },
+  { when: 'after another jump', jumps: [3, 5], unmount: false },
+  { when: 'after the book is unmounted', jumps: [3, 5], unmount: true },
+])('a page that has left the book is not hidden any more, $when', async ({ jumps, unmount }) => {
+  const ref = newRef();
+  const view = render(
+    <HTMLFlipBook {...base} ref={ref}>
+      {Array.from({ length: 8 }, (_, n) => (
+        <Page key={n} n={n} style={{ color: 'red' }} />
+      ))}
+    </HTMLFlipBook>,
+  );
+  frames();
+  const page = engineOf(ref).getPageElement(0)!;
+  for (const jump of jumps) act(() => void ref.current!.turnToPage(jump));
+  if (unmount) view.unmount();
+  expect(page.isConnected).toBe(false);
+  // The engine's layout stays on it, as it always has. What hid it does not.
+  expect(page.style.display).toBe('');
+  expect(page.style.color).toBe('red');
+  expect(page.hasAttribute('inert')).toBe(false);
+  // And it is not watched any more.
+  page.style.display = 'grid';
+  await Promise.resolve();
+  expect(page.style.display).toBe('grid');
 });

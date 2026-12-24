@@ -29,8 +29,10 @@ import {
   type FlipbookEventMap,
 } from '@gullabs/flipbook-core';
 import { createPortal } from 'react-dom';
+import { isDevelopment } from './development';
 import { HOST_STYLES, restoreOwnStyle } from './hostStyle';
 import { guardLeafClasses, type LeafClassGuard } from './leafClasses';
+import { holds, isAttached, parentOf } from './pageNode';
 import { waitingPages, type WaitingPages } from './waitingPages';
 import type {
   FlipBookHandle,
@@ -91,18 +93,6 @@ const focusedAround = (root: HTMLElement | null): Element | null =>
  * go unheard: the pointer left the frame, or another listener stopped the event.
  */
 const PRESS_LIMIT = 1000;
-
-/**
- * OPT-IN dev detection: `process` is absent in an unbundled browser, so this
- * asks for an EXPLICIT dev/test NODE_ENV rather than "not production": a
- * plain-ESM production page must never see a warning. (Typed globalThis access
- * keeps the package free of @types/node; bundlers substitute the literal.)
- */
-const isDevelopment = (): boolean => {
-  const nodeEnv = (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env
-    ?.NODE_ENV;
-  return nodeEnv === 'development' || nodeEnv === 'test';
-};
 
 const SIZE_STYLES = HOST_STYLES.filter((name) => name !== 'display');
 
@@ -575,7 +565,11 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     /** The turn has reached its page. Until its `read`, unless a listener threw. */
     const turnLanded = useRef(false);
     /**
-     * Whether a load would take a turn, a drag or a press away from the reader.
+     * Whether a load would take a turn, a drag or a press away from the reader,
+     * who sees real pages meanwhile. One who sees a placeholder is better off
+     * with the page: turning on steadily, they would see nothing else, because
+     * each turn lands the one before it and the book never comes to rest.
+     *
      * Every one of them ends: a turn and a drag with `read` or, if a listener
      * throws as they land, with the new page; a press with its release or its timer.
      * A corner peeled by a hovering mouse is none of them. It says nothing when
@@ -583,15 +577,13 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      */
     const readerIsTurning = useCallback(
       (engine: PageFlip): boolean =>
-        // Not if the reader would look at a placeholder for as long: a press that
-        // jumps to a far page has done what it was for.
-        (pressed.current.size > 0 &&
-          engine.getVisiblePages().every((page) => {
-            const { current } = placeholders.current.has(page) ? placeholderSlots : slotsRef;
-            return engine.getPageElement(page) === current[page];
-          })) ||
-        (engine.getState() === 'user_fold' && !turnLanded.current) ||
-        (engine.getState() !== 'fold_corner' && engine.isAnimating()),
+        engine.getVisiblePages().every((page) => {
+          const { current } = placeholders.current.has(page) ? placeholderSlots : slotsRef;
+          return engine.getPageElement(page) === current[page];
+        }) &&
+        (pressed.current.size > 0 ||
+          (engine.getState() === 'user_fold' && !turnLanded.current) ||
+          (engine.getState() !== 'fold_corner' && engine.isAnimating())),
       [],
     );
     /** Stop listening for presses and forget those held. */
@@ -670,20 +662,20 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * to move or remove it. An engine load can take the element elsewhere, and
      * React then throws `NotFoundError`.
      */
-    const leafHomes = useRef(new WeakMap<HTMLElement, HTMLElement>());
+    const leafHomes = useRef(new WeakMap<HTMLElement, ParentNode>());
     // The slots of one kind have holes where the page is of the other kind.
     const sendHome = useCallback((leaves: Iterable<HTMLElement | null | undefined>): void => {
       for (const leaf of leaves) {
         if (leaf == null) continue;
         const home = leafHomes.current.get(leaf);
-        if (leaf.parentElement !== home) home?.appendChild(leaf);
+        if (parentOf(leaf) !== home) home?.appendChild(leaf);
       }
     }, []);
     /** Hide every page React has mounted, but for those the engine holds. */
     const hideAllBut = useCallback((nodes: readonly HTMLElement[]): void => {
       const held = new Set(nodes);
       waiting.current ??= waitingPages((page) => {
-        if (page.contains(focusedAround(rootRef.current))) {
+        if (holds(page, focusedAround(rootRef.current))) {
           rootRef.current?.focus({ preventScroll: true });
         }
       });
@@ -709,7 +701,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         el: HTMLElement | null,
       ) => {
         slots.current[index] = el;
-        if (el?.parentElement) leafHomes.current.set(el, el.parentElement);
+        const home = el && parentOf(el);
+        if (home) leafHomes.current.set(el, home);
         // The list is already loaded, so this attach is not its commit: the
         // page component swapped its host element (a loading state, say). No
         // dependency of the load effect changed, so it has to be told.
@@ -1380,6 +1373,40 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * turn end" and cost the first integration a day (Puddlebend Issue 2).
      */
     const lastFlipAt = useRef(0);
+    /**
+     * Move the focus from a page that has turned away to the book. The inert
+     * effect does this too, but a browser does not wait for it: it takes the
+     * focus off a hidden page at the end of the frame that hides it, and the
+     * reader is back at the top of the document.
+     *
+     * Called in a microtask, so before that, but once the engine is done and the
+     * consumer has heard all of the turn: a listener of `blur` may turn the book
+     * itself, and that turn is the newer one. One that turned back, to keep the
+     * reader on the page, keeps the focus there too.
+     *
+     * @param before What had the focus as the turn landed. A consumer that
+     *   renders at once may have unmounted it since.
+     */
+    const rescueFocus = useCallback((engine: PageFlip, before: Element | null): void => {
+      const root = rootRef.current;
+      if (root === null || engine.isDestroyed()) return;
+      const active = focusedAround(root);
+      if (before !== null && !isAttached(before)) {
+        if (active === null || active === root.ownerDocument.body) {
+          root.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (!root.contains(active)) return;
+      const visible = engine.getVisiblePages();
+      if (
+        pagesIn(engine).some(
+          (page, i) => page !== null && !visible.includes(i) && holds(page, active),
+        )
+      ) {
+        root.focus({ preventScroll: true });
+      }
+    }, []);
     const engineBuilds = useRef(0);
     const lastInitialPage = useRef<number | undefined>(undefined);
     const bindHandlers = useCallback(
@@ -1402,25 +1429,16 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           engineEvents.current += 1;
           lastFlipAt.current = Date.now();
           turnLanded.current = true;
+          const active = focusedAround(rootRef.current);
+          const before = rootRef.current?.contains(active) === true ? active : null;
+          queueMicrotask(() => {
+            rescueFocus(flip, before);
+          });
           setEnginePage(e.data.page);
           // Two turns in one render can end on the index they began at, and the
           // effect that holds the book to `page` would not run: it has to.
           if (applyingControlled.current === null) setControlledRetry((n) => n + 1);
           setPageCount(e.data.pageCount);
-          // The inert effect does this too, but a browser does not wait for it:
-          // it takes the focus off a hidden page at the end of this very frame,
-          // and the reader is back at the top of the document.
-          const active = focusedAround(rootRef.current);
-          const { visiblePages } = e.data;
-          if (
-            rootRef.current?.contains(active) === true &&
-            pagesIn(flip).some(
-              (node, i) => !visiblePages.includes(i) && node?.contains(active) === true,
-            )
-          ) {
-            rootRef.current.focus({ preventScroll: true });
-            if (flip.isDestroyed()) return;
-          }
           if (held.current !== null) return;
           const target = applyingControlled.current;
           if (target !== null && !flip.getVisiblePages().includes(target)) return;
@@ -1491,7 +1509,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           notify('onTurnProgress', e.data);
         });
       },
-      [notify, reportRejection, followBlock],
+      [notify, reportRejection, followBlock, rescueFocus],
     );
 
     useEffect(() => {
@@ -1775,6 +1793,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (sameNodes(previous, nodes)) {
         swapWaiting.current = false;
         loadedLazy.current = pages.lazy;
+        waiting.current?.forgetDetached();
         // The window went back to where it was before the swap could be made.
         if (pages.inTransition) setReleases((n) => n + 1);
         return;
@@ -1947,7 +1966,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (inertable.current !== nodes) {
         // One that is still mounted is waiting, and hidden with this too.
         for (const node of inertable.current) {
-          if (!node.isConnected) node.removeAttribute('inert');
+          if (!isAttached(node)) node.removeAttribute('inert');
         }
         inertable.current = nodes;
       }
@@ -1977,8 +1996,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        */
       const active = focusedAround(rootRef.current);
       const losesFocus =
-        active !== null &&
-        nodes.some((node, index) => !visible.has(index) && node.contains(active));
+        active !== null && nodes.some((node, index) => !visible.has(index) && holds(node, active));
 
       if (losesFocus) rootRef.current?.focus({ preventScroll: true });
 

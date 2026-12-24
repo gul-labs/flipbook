@@ -77,11 +77,7 @@ Each was reproduced with an executed probe. The open ones need a design decision
 - [x] **FB-D7 Books inside a shadow root or an iframe** get the styles in that
       root, and controls in an iframe are recognised. (2026-12-23)
 - [x] **FB-D8 `lazyRadius` with component pages: a second quick turn was
-      cancelled.** The reload now waits until the book is at rest, so a turn, a
-      drag or a press is kept. (2026-12-23) Still open: with `lazyRadius={1}`
-      that second turn passes a blank page until the book rests. Closing it
-      needs a core method that replaces one page's element without a reload
-      (an API addition, owner decision). Until then use a radius of 2 or more,
+      cancelled.** The reload now waits until the book is at rest, so a turn, a drag or a press is kept while every visible page is real. If one is a placeholder the reload comes at once and ends the turn. (2026-12-24) Still open: steady quick turning loses some turns (3, 2 and 1 of nine with a radius of 1, 2 and 3), and with `lazyRadius={1}` a second quick turn uncovers a blank page as it plays. Closing both needs a core method that replaces one page's element without a reload (an API addition, owner decision). Until then use a radius of 2 or more,
       or a host element around the component. A press held still for
       more than a second while the lazy window moves is dropped, as in 3.2.3.
 - [x] **FB-D9 A load started by a page's own `connectedCallback`** (or

@@ -398,11 +398,7 @@ Handler renames (all receive payloads directly, no `.data`):
   mounts or `pageTransition` is `'instant'`. Animated `flipNext()`, `flipPrev()`
   and `flipToPage()` turn the book; update `page` from `onPageChange` to stay
   there. To open somewhere else, set `page`.
-- **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window
-  move now comes once the book is at rest. Until then the old and new elements
-  of a page can both be mounted; the new one is hidden (an inline `display: none`) and `inert`, whatever it renders, and gets its own `display` back when the book takes it over. A page that measures itself while it waits reads a size of zero. A reader who turns again
-  before the book rests can pass a blank page. Use a radius of 2 or more, or
-  wrap the component in a host element.
+- **`lazyRadius` with component pages** (3.2.4). `onPagesChanged` for a window move now comes once the book is at rest, or earlier if the reader would be left on a blank page. Until then the old and new elements of a page can both be mounted; the new one is hidden (an inline `display: none`) and `inert`, also when it rewrites its own `style` or `class`, and gets its own `display` back when the book takes it over. Only code that undoes the hiding more than 100 times within one task can make it show. A page that measures itself while it waits reads a size of zero. A reader who turns pages faster than they animate can lose some of those turns, fewer with a larger radius, and with a radius of 1 a second quick turn uncovers a blank page as it plays. Wrap the component in a host element to avoid both.
 - **Opening, emptying and refilling.** The first pages a book gets are announced
   by `onReady`, `onLoaded` and `onPagesChanged`, in that order. A book mounted
   without pages announces nothing until they arrive. Of the three, any later

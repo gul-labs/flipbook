@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { createRef } from 'react';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { createRef, StrictMode, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { act, cleanup, render, waitFor, fireEvent } from '@testing-library/react';
 import { HTMLFlipBook } from '@gullabs/react-flipbook';
 import type { FlipBookHandle } from '@gullabs/react-flipbook';
@@ -204,20 +205,13 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
   test.each([
     { from: 'a', name: 'moves off the page that leaves', stays: false },
     { from: 'b', name: 'stays on the page that arrives', stays: true },
-  ])('by the time a turn is reported, focus $name', ({ from, stays }) => {
+  ])('in the task of the turn itself, focus $name', async ({ from, stays }) => {
     // A browser blurs a hidden page at the end of the frame that hides it, so a
     // rescue in the effect React runs afterwards finds nothing left to rescue.
     blockSize = PORTRAIT_BLOCK;
     const ref = createRef<FlipBookHandle>();
-    const seen: Array<Element | null> = [];
     const { container, getByTestId } = render(
-      <HTMLFlipBook
-        width={200}
-        height={300}
-        flippingTime={0}
-        ref={ref}
-        onPageChange={() => seen.push(document.activeElement)}
-      >
+      <HTMLFlipBook width={200} height={300} flippingTime={0} ref={ref}>
         {['a', 'b', 'c'].map((label) => (
           <div key={label}>
             <button type="button" data-testid={label}>
@@ -228,8 +222,152 @@ describe('focus survives a turn that inerts the leaf holding it', () => {
       </HTMLFlipBook>,
     );
     getByTestId(from).focus();
-    act(() => void ref.current!.flipNext());
-    expect(seen).toEqual([stays ? getByTestId(from) : bookRoot(container)]);
+    let seen: Element | null = null;
+    await act(async () => {
+      ref.current!.flipNext();
+      await Promise.resolve();
+      // `act` holds React back until this returns.
+      seen = document.activeElement;
+    });
+    expect(seen).toBe(stays ? getByTestId(from) : bookRoot(container));
+  });
+
+  describe('a turn that is not the last word', () => {
+    const open = (
+      onPageChange: (page: number, book: FlipBookHandle) => void,
+      onBlur: (book: FlipBookHandle) => void,
+    ) => {
+      blockSize = PORTRAIT_BLOCK;
+      const ref = createRef<FlipBookHandle>();
+      const Field = ({ label }: { label: string }) => {
+        const [shown, setShown] = useState(true);
+        if (label === 'a') dropFirst = () => setShown(false);
+        return shown ? <input data-testid={label} onBlur={() => onBlur(ref.current!)} /> : null;
+      };
+      const { container, getByTestId } = render(
+        <HTMLFlipBook
+          width={200}
+          height={300}
+          flippingTime={0}
+          ref={ref}
+          onPageChange={({ page }) => onPageChange(page, ref.current!)}
+        >
+          {['a', 'b', 'c', 'd', 'e'].map((label) => (
+            <div key={label}>
+              <Field label={label} />
+            </div>
+          ))}
+        </HTMLFlipBook>,
+      );
+      const input = getByTestId('a');
+      act(() => input.focus());
+      return { book: ref.current!, root: bookRoot(container), input };
+    };
+    let dropFirst = (): void => {};
+    const inOneTask = (work: () => void) =>
+      act(async () => {
+        work();
+        await Promise.resolve();
+      });
+
+    test('refused by the consumer, it leaves the focus in the form', async () => {
+      const onBlur = vi.fn();
+      const { book, input } = open((page, handle) => {
+        if (page !== 0) handle.turnToPage(0);
+      }, onBlur);
+      await inOneTask(() => book.flipNext());
+      expect(book.pageFlip()!.getCurrentPageIndex()).toBe(0);
+      expect(document.activeElement).toBe(input);
+      expect(onBlur).not.toHaveBeenCalled();
+    });
+
+    test('there and back in one task, it leaves the focus where it was', async () => {
+      const onBlur = vi.fn();
+      const { book, input } = open(() => {}, onBlur);
+      await inOneTask(() => {
+        book.turnToPage(4);
+        book.turnToPage(0);
+      });
+      expect(document.activeElement).toBe(input);
+      expect(onBlur).not.toHaveBeenCalled();
+    });
+
+    test('it is reported before a `blur` listener destroys the book', async () => {
+      const seen: number[] = [];
+      const { book } = open(
+        (page) => seen.push(page),
+        (handle) => handle.destroy(),
+      );
+      await inOneTask(() => book.flipNext());
+      expect(seen).toEqual([1]);
+    });
+
+    test('a control unmounted as it is reported does not take the focus along', () => {
+      const { book, root, input } = open(
+        () => flushSync(dropFirst),
+        () => {},
+      );
+      // Outside `act`, which would hold the render back.
+      book.flipNext();
+      return Promise.resolve().then(() => {
+        expect(input.isConnected).toBe(false);
+        expect(document.activeElement).toBe(root);
+      });
+    });
+  });
+
+  // Moving the focus calls the page's `blur` listeners, and one of them may turn
+  // the book: after the turn that caused it, and with the last word.
+  describe.each([{ strict: false }, { strict: true }])('StrictMode: $strict', ({ strict }) => {
+    test.each([
+      { name: 'flipNext()', turn: (book: FlipBookHandle) => book.flipNext() },
+      { name: 'turnToPage(1)', turn: (book: FlipBookHandle) => book.turnToPage(1) },
+    ])('a turn made as $name takes the focus away wins', async ({ turn }) => {
+      blockSize = PORTRAIT_BLOCK;
+      const ref = createRef<FlipBookHandle>();
+      const seen: Array<number | boolean> = [];
+      function Follows() {
+        const [page, setPage] = useState(0);
+        return (
+          <HTMLFlipBook
+            width={200}
+            height={300}
+            flippingTime={0}
+            ref={ref}
+            page={page}
+            onPageChange={(book) => {
+              seen.push(book.page);
+              setPage(book.page);
+            }}
+          >
+            {Array.from({ length: 6 }, (_, n) => (
+              <div key={n}>
+                <input
+                  data-testid={`input-${n}`}
+                  onBlur={() => seen.push(ref.current!.turnToPage(3))}
+                />
+              </div>
+            ))}
+          </HTMLFlipBook>
+        );
+      }
+      const { getByTestId } = render(
+        strict ? (
+          <StrictMode>
+            <Follows />
+          </StrictMode>
+        ) : (
+          <Follows />
+        ),
+      );
+      act(() => getByTestId('input-0').focus());
+      await act(async () => {
+        turn(ref.current!);
+        await Promise.resolve();
+      });
+      expect(seen).toEqual([1, 3, true]);
+      expect(ref.current!.pageFlip()!.getCurrentPageIndex()).toBe(3);
+    });
   });
 
   test('landscape: leaving a two-leaf spread rescues focus from either leaf', async () => {
