@@ -96,6 +96,15 @@ a design decision, or is riskier than the defect.
 - [ ] **FB-D11 `destroy()` from a `changeOrientation` listener during a vanilla
       `loadFromHTML`** makes `UI.update` throw `DESTROYED`. The React binding is
       not affected.
+- [ ] **FB-D12 A turn requested from the opening `onPageChange` shows for a
+      moment.** With `flippingTime={0}`, `ref.flipNext()` called there turned
+      nothing in 3.2.2. In 3.2.3 it turns, and a controlled `page` that does not
+      follow turns it back, so the listener sees 3, 4, 3 (`HTMLFlipBook.tsx`,
+      load effect).
+- [ ] **FB-D13 A `PageFlipError` thrown by an `onPageChange` handler during
+      `ref.flipNext()`** is reported as a `setup` rejection although the page
+      moved (`PageFlip.ts`, `requestTurn`). `turnToPage` and `flipToPage` are
+      fixed.
 
 ---
 

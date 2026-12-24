@@ -2,7 +2,7 @@
 
 All notable changes to this monorepo will be documented in this file.
 
-## Unreleased
+## 3.2.3
 
 ### Fixed — core: turns, page swaps and jumps
 
