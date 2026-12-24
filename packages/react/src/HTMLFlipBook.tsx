@@ -703,6 +703,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
     /** Turns the engine has reported, and those of them that are rendered. */
     const turns = useRef(0);
     const [renderedTurns, setRenderedTurns] = useState(0);
+    /** How many `flip` events are with the consumer, whose handler may turn back. */
+    const deciding = useRef(0);
     /** Whether a `blur` listener turned the book as this render took the focus. */
     const turnedOnBlur = useRef(false);
     const isOnPage = useCallback((element: Element | null): element is Element => {
@@ -716,24 +718,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       const index = pagesIn(engine).findIndex((page) => page !== null && holds(page, element));
       if (index !== -1) return engine.getVisiblePages().includes(index);
       return waiting.current?.hides(element) === true ? false : null;
-    }, []);
-    /**
-     * A page that the ENGINE shows is never `inert` for longer than the engine
-     * call that made it visible: every event that can tell of one comes here,
-     * before the consumer hears of it and may want to focus something there. The
-     * `inert` effect comes with the next render, which can be too late.
-     *
-     * It only ever takes `inert` off. Putting it on a page that is away can blur
-     * something, and waits for that effect.
-     */
-    const openVisible = useCallback((engine: PageFlip): void => {
-      if (engine.isDestroyed()) return;
-      const pagesNow = pagesIn(engine);
-      for (const index of engine.getVisiblePages()) {
-        const page = pagesNow[index];
-        // Not one that the consumer has loaded: its attributes are not ours.
-        if (page && leafHomes.current.has(page)) dropAttribute(page, 'inert');
-      }
     }, []);
     /** Hear and do nothing more about the last turn. */
     const dropRescue = useCallback((): void => {
@@ -1524,7 +1508,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           // effect that holds the book to `page` would not run: it has to.
           if (applyingControlled.current === null) setControlledRetry((n) => n + 1);
           setPageCount(e.data.pageCount);
-          openVisible(flip);
+          deciding.current += 1;
           try {
             if (held.current !== null) return;
             const target = applyingControlled.current;
@@ -1537,6 +1521,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
             // it makes inside `flushSync` is rendered there, and counts this one
             // in, so the focus can move before the handler is done. As in 3.2.3.
             setRenderedTurns(turns.current);
+            deciding.current -= 1;
           }
         });
         flip.on('changeOrientation', (e: WidgetEvent<FlipbookEventMap['changeOrientation']>) => {
@@ -1545,7 +1530,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           firstControlledApply.current = true;
           // Drives how many leaves count as "on screen".
           setOrientation(e.data.orientation === 'portrait' ? 'portrait' : 'landscape');
-          openVisible(flip);
           const send = (): void =>
             notify('onChangeOrientation', { orientation: flip.getOrientation() });
           if (held.current === null) send();
@@ -1569,8 +1553,6 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
             }
           }
           if (e.data.state === 'read' && swapWaiting.current) setReloads((n) => n + 1);
-          // A rotation ends a turn with the pages of the new orientation.
-          openVisible(flip);
           notify('onChangeState', e.data);
         });
         flip.on('ready', () => {
@@ -1597,7 +1579,8 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           // collection refused it. `getCurrentPageIndex()` is the one value that
           // is true on both paths.
           setEnginePage(flip.getCurrentPageIndex());
-          openVisible(flip);
+          // Not one of ours: other pages can be in view now, at the same index.
+          if (arriving === null) setLoads((n) => n + 1);
           announce('onPagesChanged');
         });
         flip.on('turnRejected', (e: WidgetEvent<FlipbookEventMap['turnRejected']>) => {
@@ -1607,7 +1590,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
           notify('onTurnProgress', e.data);
         });
       },
-      [notify, reportRejection, followBlock, recordFocus, openVisible],
+      [notify, reportRejection, followBlock, recordFocus],
     );
 
     useEffect(() => {
@@ -2051,6 +2034,12 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         settleFocus();
         turnedOnBlur.current = renderedTurns !== turns.current;
       }
+      // Rendered from inside `onPageChange`, which may yet turn the book back and
+      // focus something there. No page is `inert` until it is done and the render
+      // of that turn comes. Nor is a page opened before that render, as it is
+      // shown: a page that hears of it could turn the book ahead of the consumer,
+      // and what the consumer focuses there can go with the render.
+      if (!isLast && deciding.current > 0) return;
       // Before the collection loads there is no spread yet, and inerting every
       // leaf for that one commit would blank the tab order of a mounting book.
       if (!pageHost || pageCount <= 0) return;
@@ -2062,7 +2051,9 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
       if (nodes.length === 0 || engine === null || engine.isDestroyed()) return;
 
       // Asked now: `visiblePages` is of before what a `blur` listener has done.
-      const visible = new Set(engine.getVisiblePages());
+      // By element, for the consumer can have given the engine another order.
+      const shown = () => engine.getVisiblePages().map((index) => engine.getPageElement(index));
+      const visible = new Set(shown());
       // Until the focus is looked after, its page is not ours to blur. A rotation
       // can take that page away too, so this does not ask for a turn.
       const root = rootRef.current;
@@ -2092,19 +2083,21 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
        * off: without it `focus()` on a plain <div> is a no-op and focus would
        * still land on <body>.
        */
-      nodes.forEach((node, index) => {
-        if (visible.has(index) || (kept && holds(node, kept))) dropAttribute(node, 'inert');
+      nodes.forEach((node) => {
+        if (visible.has(node) || (kept && holds(node, kept))) dropAttribute(node, 'inert');
         else makeInert(node);
       });
       // A custom element hears of that at once, and may have turned the book.
-      openVisible(engine);
+      if (!engine.isDestroyed()) {
+        for (const page of shown()) if (page && nodes.includes(page)) dropAttribute(page, 'inert');
+      }
 
       // Before the effects of the render that follows: a control on the page turned
       // to may take the focus as it is mounted. And the nodes are the consumer's.
       return () => {
         for (const node of nodes) dropAttribute(node, 'inert');
       };
-    }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus, openVisible]);
+    }, [pages, visiblePages, pageCount, pageHost, loads, renderedTurns, settleFocus]);
 
     useEffect(() => {
       const engine = engineRef.current;

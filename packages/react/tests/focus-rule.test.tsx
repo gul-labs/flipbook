@@ -892,9 +892,18 @@ describe('through two trees', () => {
   );
 });
 
-/** As a browser would: `focus()` does nothing for what is `inert`. */
+/** As a browser would: `focus()` does nothing for what is `inert` or not visible. */
 const focusIfReachable = (element: HTMLElement | null) => {
-  if (element?.closest('[inert]') === null) element.focus();
+  if (element?.closest('[inert]') !== null) return;
+  const view = element.ownerDocument.defaultView!;
+  if (view.getComputedStyle(element).visibility === 'visible') element.focus();
+};
+/** A frame that comes before React renders: a jump shows its page in it. */
+const paint = (): void => {
+  const batch = [...queued.values()];
+  queued.clear();
+  clock += 40;
+  for (const callback of batch) callback(clock);
 };
 
 /** A book of three pages, and what is on them for the page it is at. */
@@ -992,6 +1001,7 @@ describe.each(
         const taken = vi.spyOn(root, 'focus');
         mount.querySelector('input')!.focus();
         turns[turn].turn(book);
+        paint();
         await settled();
         expect(events).toEqual([1]);
         expect(document.activeElement).toBe(mount.querySelector('[data-editor]'));
@@ -1048,6 +1058,7 @@ describe.each(
         const before = root.querySelectorAll('.stf__item')[1];
         mount.querySelector('input')!.focus();
         turns[turn].turn(book);
+        paint();
         await settled();
         expect(events).toEqual([1]);
         expect(book.pageFlip()!.getPageElement(1) === before).toBe(!replaced);
@@ -1298,11 +1309,12 @@ test('a control of the page turned to that had the focus, and goes with the turn
     }, []);
     return <p ref={place} />;
   };
-  const { mount, book, root } = await openBook((n, at) =>
-    n === 0 ? <input /> : n === 1 && at === 1 ? <Passing /> : n,
+  const { mount, book, root } = await openBook(
+    (n, at) => (n === 0 ? <input /> : n === 1 && at === 1 ? <Passing /> : n),
+    { flippingTime: 400, keyOf: (n, at) => (n === 1 && at === 1 ? 'new' : n) },
   );
   mount.querySelector('input')!.focus();
-  book.turnToPage(1);
+  book.flipNext();
   await settled();
   expect(had).toHaveLength(1);
   expect(document.activeElement).toBe(root);
@@ -1403,31 +1415,50 @@ test('a control that lost the focus on the page turned away from leaves it to th
   expect(document.activeElement).toBe(root);
 });
 
-test.each([
-  { then: 'is rendered without it', stays: false, focused: 'book' },
-  { then: 'keeps it, but it is blurred', stays: true, focused: 'nothing' },
-])(
-  'a control focused in `onPageChange` on the page turned to, which $then: $focused',
-  async ({ stays, focused }) => {
-    const had: Array<Element | null> = [];
-    const { mount, book, root } = await openBook(
-      (n, at) => (n === 1 && at === 1 && !stays ? null : <input data-n={n} />),
+test.each(
+  (['a button outside', 'the book'] as const).flatMap((from) =>
+    [false, true].flatMap((controlled) =>
+      [false, true].flatMap((strict) =>
+        (['the handler', 'a microtask'] as const).map((when) => ({
+          from,
+          controlled,
+          strict,
+          when,
+        })),
+      ),
+    ),
+  ),
+)(
+  'a control of the page turned to is out of reach in $when, and $from keeps the focus as it goes (controlled: $controlled, StrictMode: $strict)',
+  async ({ from, controlled, strict, when }) => {
+    const outside = button();
+    let asked = 0;
+    const { mount, book, root, events } = await openBook(
+      (n, at) => (n === 1 && at !== 1 ? <button type="button" data-arriving="" /> : n),
       {
+        controlled,
+        strict,
+        flippingTime: 400,
         onTurn: () => {
-          const arrived = mount.querySelector<HTMLElement>('[data-n="1"]')!;
-          focusIfReachable(arrived);
-          had.push(document.activeElement);
-          expect(had).toEqual([arrived]);
-          if (stays) arrived.blur();
+          const take = () => {
+            asked += 1;
+            const arriving = mount.querySelector<HTMLElement>('[data-arriving]')!;
+            // Seen already, but not reachable before the render that takes it away.
+            expect(getComputedStyle(arriving).visibility).toBe('visible');
+            focusIfReachable(arriving);
+          };
+          if (when === 'the handler') take();
+          else queueMicrotask(take);
         },
       },
     );
-    const page = root.querySelectorAll('.stf__item')[1];
-    mount.querySelector('input')!.focus();
-    book.turnToPage(1);
+    const start = from === 'the book' ? root : outside;
+    start.focus();
+    book.flipNext();
     await settled();
-    expect(had).toHaveLength(1);
-    expect(book.pageFlip()!.getPageElement(1)).toBe(page);
-    expect(document.activeElement).toBe(focused === 'book' ? root : document.body);
+    expect(events).toEqual([1]);
+    expect(asked).toBe(1);
+    expect(mount.querySelector('[data-arriving]')).toBeNull();
+    expect(document.activeElement).toBe(start);
   },
 );
