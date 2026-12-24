@@ -1578,7 +1578,8 @@ export class PageFlip extends EventObject {
       // renderer — is a real defect, and swallowing it into a silent `false`
       // would hide it from the consumer and from us. So is a typed error that a
       // listener threw while the turn ran: the page may well have moved.
-      if (!(err instanceof PageFlipError) || this.listenerErrors.has(err)) throw err;
+      // Asked first: `instanceof` runs the code of a thrown `Proxy`.
+      if (this.listenerErrors.has(err as object) || !(err instanceof PageFlipError)) throw err;
 
       this.dispatch('turnRejected', {
         ...context,

@@ -389,7 +389,8 @@ Handler renames (all receive payloads directly, no `.data`):
   way round with `readingDirection: 'rtl'`. One that starts just inside the left
   edge therefore no longer turns forward (with `rtl`, back). If the part pressed
   has nothing to turn to (on the first page, the part that turns back), the drag takes
-  the other direction once the pointer is over the other part. Swipes are
+  the other direction once the pointer is over the other part, or has left the
+  page over its left edge. Swipes are
   unchanged: they go the way they move.
 - **Turning from the opening `onPageChange`** (3.2.4). When a controlled book
   reports where it opened, a turn that `page` would undo at once returns

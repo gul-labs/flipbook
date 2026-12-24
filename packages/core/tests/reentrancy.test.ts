@@ -776,3 +776,147 @@ test('listeners of a load may turn the book, a page may not', () => {
     expect(faults(s, null)).toEqual([]);
   }
 });
+
+describe('a page that goes from one book to another', () => {
+  /** A second book beside the one of `stage`. */
+  const beside = (): PageFlip => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    return new PageFlip(host, { width: 200, height: 300, sizing: 'fixed', usePortrait: true });
+  };
+  const shown = (book: PageFlip): string[] =>
+    Array.from(book.getBlockElement().querySelectorAll<HTMLElement>('.--shown'), (page) =>
+      String(page.dataset['name']),
+    );
+  const visible = (book: PageFlip): string[] =>
+    book.getVisiblePages().map((i) => String(book.getPageElement(i)?.dataset['name']));
+  const settleBy = (order: string): void => {
+    for (let i = 0; frames.length > 0 && i < 200; i++) {
+      const due = order === 'first' ? frames : frames.reverse();
+      frames = [];
+      now += 16;
+      for (const frame of due) frame(now);
+    }
+  };
+
+  const cells = ['first', 'last'].flatMap((order) =>
+    ['mounted', 'waiting for its first frame'].flatMap((other) =>
+      ['update', 'clear'].map((nested) => [order, other, nested] as const),
+    ),
+  );
+  test.each(cells)('drawn %s, the other book %s, by %s', (order, other, nested) => {
+    const { book: a } = stage(false, false, false);
+    a.loadFromHTML(live('x', 4));
+    settle();
+    const b = beside();
+    const [custom, right, third, fourth] = live('a', 4) as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    b.loadFromHTML(live('b', 3));
+    if (other === 'mounted') settle();
+    let taken: string[] | undefined;
+    onCallback = (label) => {
+      if (label !== 'a0 style' || custom.style.width === '') return;
+      onCallback = null;
+      if (nested === 'clear') a.clear();
+      else a.updateFromHtml([third, fourth]);
+      b.updateFromHtml([right, ...live('c', 2)]);
+      taken = shown(b);
+    };
+    a.updateFromHtml([custom, right, third, fourth]);
+    expect(taken).toEqual(['a1']);
+    for (const when of ['at once', 'after the frames']) {
+      expect([when, shown(b), visible(b)]).toEqual([when, ['a1'], ['a1']]);
+      expect([when, shown(a)]).toEqual([when, nested === 'clear' ? [] : visible(a)]);
+      settleBy(order);
+    }
+    expect(frames).toHaveLength(0);
+    a.destroy();
+    b.destroy();
+  });
+
+  test.each(['first', 'last'])('taken as a frame hides the page before, drawn %s', (order) => {
+    const { book: a, pages } = stage(false, false, false);
+    a.loadFromHTML(pages);
+    settle();
+    const b = beside();
+    b.loadFromHTML(live('b', 3));
+    settle();
+    a.flipNext();
+    let taken: string[] | undefined;
+    onCallback = (label) => {
+      if (label !== 'old0 class' || pages[0]?.classList.contains('--shown')) return;
+      onCallback = null;
+      a.updateFromHtml(pages.slice(4));
+      b.updateFromHtml([pages[3] as HTMLElement]);
+      taken = shown(b);
+    };
+    settleBy(order);
+    expect(taken).toEqual(['old3']);
+    expect(shown(b)).toEqual(['old3']);
+    expect(shown(a)).toEqual(['old4', 'old5']);
+    a.destroy();
+    b.destroy();
+  });
+
+  test('taken as the first book lets go of it', () => {
+    const { book: a, pages } = stage(...portrait, true);
+    const b = beside();
+    b.loadFromHTML(live('b', 3));
+    settle();
+    once('old2 disconnected', () => b.updateFromHtml([pages[2] as HTMLElement]));
+    expect(shown(a)).toEqual(['old2']);
+    a.updateFromHtml(pages.slice(3));
+    expect(shown(b)).toEqual(['old2']);
+    settle();
+    expect(shown(b)).toEqual(['old2']);
+    a.destroy();
+    b.destroy();
+  });
+});
+
+test.each(['destroy', 'clear', 'update'])('a page handed back by %s is not --shown', (by) => {
+  // Also one that came with the class, as from markup saved while a book was open.
+  const { book, pages } = stage(false, false, false);
+  for (const page of pages.slice(1)) page.classList.add('mine', '--shown');
+  book.loadFromHTML(pages);
+  settle();
+  expect(book.getVisiblePages()).toEqual([0, 1]);
+  if (by === 'destroy') book.destroy();
+  else if (by === 'clear') book.clear();
+  else book.updateFromHtml(pages.slice(2));
+  settle();
+  expect(pages.slice(0, 2).map((page) => page.className)).toEqual(['', 'mine']);
+});
+
+describe('an update from a page that an update hides', () => {
+  const opened = (): Stage => {
+    const s = stage(false, false, false);
+    s.book.loadFromHTML(s.pages);
+    settle();
+    expect(s.book.getVisiblePages()).toEqual([0, 1]);
+    return s;
+  };
+  const shown = ({ pages }: Stage): number[] =>
+    pages.flatMap((page, i) => (page.classList.contains('--shown') ? [i] : []));
+
+  test.each([0, 1])('leaves the pages on screen, %i fewer', (fewer) => {
+    const s = opened();
+    let inner: number[] | undefined;
+    onCallback = (label) => {
+      if (label !== 'old0 class' || s.pages[0]?.classList.contains('--shown')) return;
+      onCallback = null;
+      s.book.updateFromHtml(s.pages.slice(fewer));
+      inner = shown(s);
+    };
+    s.book.updateFromHtml(s.pages);
+    expect(inner).toEqual([fewer, fewer + 1]);
+    expect(shown(s)).toEqual([fewer, fewer + 1]);
+    expect(s.book.getVisiblePages()).toEqual([0, 1]);
+    settle();
+    expect(shown(s)).toEqual([fewer, fewer + 1]);
+  });
+});

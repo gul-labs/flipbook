@@ -16,7 +16,21 @@ import { installPointerCaptureShims, makeHtmlBook, sizeElement } from './html-bo
 
 let frames: Array<(time: number) => void> = [];
 let now = 0;
-const seen: unknown[] = [];
+
+/** How an error gets out: to the caller, out of a frame, a timer or an event. */
+type Way = 'call' | 'frame' | 'timer' | 'event';
+const seen: Array<{ error: unknown; way: Way }> = [];
+/** What is running now, a new object each time. */
+let running: { way: Way } = { way: 'call' };
+const during = (way: Way, task: () => void): void => {
+  const outer = running;
+  running = { way };
+  try {
+    task();
+  } finally {
+    running = outer;
+  }
+};
 
 const settle = (limit = 400): void => {
   for (let i = 0; i < limit && frames.length > 0; i++) {
@@ -26,9 +40,9 @@ const settle = (limit = 400): void => {
     for (const run of due) {
       // A browser reports what a frame throws and goes on.
       try {
-        run(now);
+        during('frame', () => run(now));
       } catch (error: unknown) {
-        seen.push(error);
+        seen.push({ error, way: 'frame' });
       }
     }
   }
@@ -39,16 +53,16 @@ const wait = (ms: number): void => {
   const end = Date.now() + ms;
   while (Date.now() < end || vi.getTimerCount() > 0) {
     try {
-      vi.advanceTimersByTime(Math.max(end - Date.now(), 1));
+      during('timer', () => vi.advanceTimersByTime(Math.max(end - Date.now(), 1)));
     } catch (error: unknown) {
-      seen.push(error);
+      seen.push({ error, way: 'timer' });
     }
   }
 };
 
 const onError = (event: ErrorEvent): void => {
   event.preventDefault();
-  seen.push(event.error);
+  seen.push({ error: event.error, way: 'event' });
 };
 
 beforeEach(() => {
@@ -79,16 +93,15 @@ type Stage = { book: PageFlip; host: HTMLElement; left: number; width: number };
 let muted = false;
 
 const send = ({ book }: Stage, type: string, x: number, y = 150, kind = 'mouse'): void => {
-  book.getBlockElement().dispatchEvent(
-    Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
-      pointerId: 1,
-      pointerType: kind,
-      isPrimary: true,
-      button: 0,
-      clientX: x,
-      clientY: y,
-    }),
-  );
+  const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    pointerId: 1,
+    pointerType: kind,
+    isPrimary: true,
+    button: 0,
+    clientX: x,
+    clientY: y,
+  });
+  during('event', () => void book.getBlockElement().dispatchEvent(event));
 };
 
 /** `at` is a fraction of the book's width. */
@@ -261,7 +274,7 @@ function run(
   const names: string[] = [];
   const visited = [start];
   book.on('flip', (e) => visited.push(e.data.page));
-  const thrown: unknown[] = [];
+  const thrown: Array<{ error: unknown; from: { way: Way } }> = [];
   // What the checks below set off is not part of the operation.
   let over = false;
   for (const name of events) {
@@ -272,15 +285,15 @@ function run(
       try {
         raise(book, thrown.length);
       } catch (error: unknown) {
-        thrown.push(error);
+        thrown.push({ error, from: running });
         throw error;
       }
     });
   }
   try {
-    operation(s);
+    during('call', () => operation(s));
   } catch (error: unknown) {
-    seen.push(error);
+    seen.push({ error, way: 'call' });
   }
   settle();
   wait(1);
@@ -289,8 +302,18 @@ function run(
   const page = book.getCurrentPageIndex();
   const wrong: string[] = [];
   // Inside a jump a turn asked for is refused, not an error: then there is none.
-  if (at !== -1 && (seen.length !== thrown.length || seen[0] !== thrown[0])) {
-    wrong.push(`${seen.length} errors: ${seen.map(String).join()}`);
+  // The first error of a call, frame or event comes out of it, a later one of the
+  // same comes out of a timer, and each is the very one that was thrown.
+  if (at !== -1) {
+    const expected = thrown.map(({ error, from }, i) => ({
+      error,
+      way: thrown[i - 1]?.from === from ? 'timer' : from.way,
+    }));
+    const missing = expected.filter(
+      (one) => !seen.some(({ error, way }) => error === one.error && way === one.way),
+    );
+    if (seen.length !== thrown.length || missing.length > 0 || seen[0]?.error !== thrown[0]?.error)
+      wrong.push(`${seen.map(({ error, way }) => `${way}: ${String(error)}`).join()}`);
   }
 
   const rest = (when: string): void => {
@@ -350,9 +373,64 @@ test('of two errors in one instant turn the first reaches the caller, and the tu
     expect(rejected).toEqual([]);
     expect(book.getCurrentPageIndex()).toBe(turn === 'flipNext' ? 3 : 1);
     expect(book.getState()).toBe('read');
-    expect(() => vi.advanceTimersByTime(1)).toThrow(second);
+    expect(seen).toEqual([]);
+    wait(1);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.error).toBe(second);
+    seen.length = 0;
     destroy();
   }
+});
+
+describe('whatever is thrown arrives as it is, and is not looked into', () => {
+  const nothing = (): never => {
+    throw new TypeError('looked into');
+  };
+  const values: Record<string, () => unknown> = {
+    'a revoked proxy': () => {
+      const { proxy, revoke } = Proxy.revocable({}, {});
+      revoke();
+      return proxy;
+    },
+    'a proxy of an error': () => new Proxy(new Error('mine'), { getPrototypeOf: nothing }),
+    'a function': () => () => undefined,
+    'a string': () => 'mine',
+    undefined: () => undefined,
+    null: () => null,
+  };
+  const calls: Record<string, ['flip' | 'pagesChanged', (book: PageFlip) => void]> = {
+    updateFromHtml: ['pagesChanged', (book) => book.updateFromHtml(pagesOf(book))],
+    turnToPage: ['flip', (book) => book.turnToPage(4)],
+    flipNext: ['flip', (book) => void book.flipNext()],
+    flipToPage: ['flip', (book) => void book.flipToPage(4)],
+  };
+  const cells = Object.entries(values).flatMap(([what, make]) =>
+    Object.entries(calls).map(([name, [event, call]]) => [what, name, make, event, call] as const),
+  );
+  test.each(cells)('%s, from %s', (_what, _name, make, event, call) => {
+    const { book, destroy } = makeHtmlBook({ pageCount: 6, flippingTime: 0 });
+    book.turnToPage(2);
+    const [first, second] = [make(), new Error('second')];
+    const rejected: unknown[] = [];
+    book.on('turnRejected', (e) => rejected.push(e.data));
+    for (const error of [first, second]) {
+      book.once(event, () => {
+        throw error;
+      });
+    }
+    const caught: unknown[] = [];
+    try {
+      call(book);
+    } catch (error: unknown) {
+      caught.push(error);
+    }
+    wait(1);
+    // `Object.is`: a matcher would look into the proxy.
+    expect([caught.length, Object.is(caught[0], first)]).toEqual([1, true]);
+    expect([seen.length, Object.is(seen[0]?.error, second)]).toEqual([1, true]);
+    expect(rejected).toEqual([]);
+    destroy();
+  });
 });
 
 test('a press is over with its release: another one, on its own, is no swipe', () => {

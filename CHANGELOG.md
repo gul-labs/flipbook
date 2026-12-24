@@ -7,7 +7,7 @@ All notable changes to this monorepo will be documented in this file.
 ### Fixed — core
 
 - **Errors from your own listeners.** A `PageFlipError` thrown by a listener during `flipNext` / `flipPrev` was reported as a refused turn although the page moved. It now reaches the caller.
-- **After an error from a listener** the book could stay in the middle of a turn, follow a mouse with no button pressed, or turn a page on its own. It now comes to rest, or finishes the turn, and the error still reaches the caller or the browser's error handler.
+- **After an error from a listener** the book could stay in the middle of a turn, follow a mouse with no button pressed, or turn a page on its own. It now comes to rest, or finishes the turn, and the error still gets out: from a call such as `turnToPage` to its caller, from an animation frame or pointer input to the browser's error handler. Errors thrown while `destroy()` runs all go to that handler, and the book is still taken down.
 - **Destroying a book while it loads.** `destroy()` from a `changeOrientation` or `flip` listener during `loadFromHTML` threw. It now just destroys the book.
 - **Pages that load other pages.** When a custom element used as a page loaded another set of pages as it was added or removed, or when the engine changed its class or style, pages could go missing or old ones stay beside new ones. The newest request now wins, whichever callback of the page makes it, also when the page is handed back to your markup or is the moving copy of a portrait turn. A turn such a page requests while `loadFromHTML` or `updateFromHtml` replaces a book is refused and reported once as `superseded`; before, one requested during `loadFromHTML` could start and be dropped.
 - **`updateSettings` with `undefined`** for `hardCovers`, `initialPage` or `injectStyles` reset the setting for the next `updateFromHtml`. It now changes nothing.
@@ -24,7 +24,7 @@ All notable changes to this monorepo will be documented in this file.
 
 - **`updateFromHtml` from a `requestAnimationFrame` or `ResizeObserver` callback** no longer paints one frame without the opening pages: they are sized and placed before the update returns. In 3.2.3 that frame was blank.
 - **A host inside an SVG or XML document** no longer leaves a dead style element that kept later books unstyled.
-- **Two listeners that both throw.** The first error reaches the caller and the second is reported as uncaught; the second used to replace the first.
+- **Two listeners that both throw** in one call. The first error reaches the caller and the second is reported as uncaught; the second could replace the first.
 
 ### Fixed — React binding
 
@@ -38,7 +38,7 @@ All notable changes to this monorepo will be documented in this file.
 
 ### Size
 
-- The HTML engine is **73.07 kB raw / 18.71 kB brotli / 21.10 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.5 kB raw and 1.55 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
+- The HTML engine is **73.22 kB raw / 18.75 kB brotli / 21.14 kB gzip** (3.2.3: 67.54 / 17.16 / 19.26). The fixes above cost 5.6 kB raw and 1.57 kB brotli; the largest are the fold copy's scroll and `<select>` state, the page order and the checks after every write that can run a page's own code. Ceilings are now **73.6 / 18.9 / 21.25 kB**, approved by the owner.
 
 ## 3.2.3
 

@@ -13,7 +13,7 @@ import { PageDensity, PageOrientation } from '../Page/Page';
 import type { FlipSetting } from '../Settings';
 import { SizeMode } from '../Settings';
 import { convertPageToGlobal, foldPolygon } from '../geometry';
-import { engineDiv, removeClass } from '../dom';
+import { engineDiv, nodeOf, removeClass } from '../dom';
 import { PageFlipError } from '../errors';
 import { shouldDrawBottomPage } from './bottomPage';
 
@@ -1627,7 +1627,7 @@ export class Render {
       // Hide by REMOVING the shown class, not by writing `display:none`
       // inline — and certainly not by wiping cssText, which took the
       // consumer's own inline styles with it every frame.
-      removeClass(page.getElement(), '--shown');
+      this.hide(page);
 
       // Temporary-copy trap: the mover is the CLONE; cleanup runs on the owner.
       // Only while that clone is still the owner's copy. A completed turn drops
@@ -1652,16 +1652,33 @@ export class Render {
   }
 
   /**
+   * Not a page that another book has taken: it may be on screen there. One handed
+   * back to the host is still this book's to clean.
+   */
+  private hide(page: Page): void {
+    const element = page.getElement();
+    const parent = nodeOf(element, 'parentElement');
+    const taken = parent !== this.element && parent?.classList.contains('stf__block') === true;
+    if (!taken) removeClass(element, '--shown');
+  }
+
+  /**
    * Full cleanup of the retained shown-set before discarding it (`reload`,
    * `cancelAnimation`, collection replacement via `releasePages`). Iterates
    * `lastShown` plus the current page slots — never the live collection.
    * Not per-frame.
+   *
+   * Hiding a page can run its own code. If that loads other pages, the newer sweep
+   * takes the pages still to do from `lastShown`, and this one is over: the page
+   * it would hide next may be on screen again.
    */
   private sweepShownSet(victims = this.collectShownSet()): void {
-    this.lastShown.clear();
+    this.lastShown = victims;
 
     for (const page of victims) {
-      removeClass(page.getElement(), '--shown');
+      if (this.lastShown !== victims) return;
+      victims.delete(page);
+      this.hide(page);
       const owner = page.getCopyOwner();
       if (owner !== null) {
         owner.hideTemporaryCopy();
@@ -1681,12 +1698,16 @@ export class Render {
    * painted before the next one if this runs in a `requestAnimationFrame` or
    * `ResizeObserver` callback. Not the whole of {@link drawFrame}: a turn that a
    * `flip` listener has just started has no fold to draw before its first frame.
+   *
+   * Each side is read when its turn comes: drawing the left page can run its own
+   * code, and the right one may then be in another book.
    */
   public showResting(): void {
-    for (const [page, side] of [
-      [this.leftPage, PageOrientation.LEFT],
-      [this.rightPage, PageOrientation.RIGHT],
+    for (const [slot, side] of [
+      ['leftPage', PageOrientation.LEFT],
+      ['rightPage', PageOrientation.RIGHT],
     ] as const) {
+      const page = this[slot];
       if (page === null) continue;
       this.lastShown.add(page);
       page.simpleDraw(side);

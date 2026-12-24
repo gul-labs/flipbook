@@ -523,7 +523,9 @@ export abstract class EventObject {
       return;
     }
 
-    if (errors[0] instanceof Error) this.listenerErrors.add(errors[0]);
+    // Not `instanceof`, which runs the code of a thrown `Proxy`. A primitive is
+    // never taken for an error of the engine.
+    if (Object(errors[0]) === errors[0]) this.listenerErrors.add(errors[0] as object);
     throwFirst(errors);
   }
 }
