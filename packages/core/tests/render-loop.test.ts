@@ -18,7 +18,7 @@
  *
  * The loop is driven through a fake `requestAnimationFrame` so frame timestamps
  * are exact: a real rAF cannot be asked to drop a frame on demand, and a test
- * that stubbed `startAnimation` would be testing nothing (AGENTS.md §2).
+ * that stubbed `startAnimation` would be testing nothing (AGENTS.md, "Tests and gates").
  */
 // @vitest-environment jsdom
 
@@ -189,7 +189,7 @@ describe('C4 — the final animation frame is never dropped', () => {
   });
 
   test('an instant turn (flippingTime: 0) still runs the last frame synchronously', () => {
-    // CLAUDE.md invariant: `startAnimation` with a zero duration commits inside
+    // packages/core/AGENTS.md invariant: `startAnimation` with a zero duration commits inside
     // the call, before it returns — the C4 guard must not defer that.
     const { render } = makeHarness();
     const trace: string[] = [];
@@ -496,7 +496,7 @@ describe('R2 — a chained animation starts on the current frame clock', () => {
   });
 
   test('the instant path is unaffected by the frame clock', () => {
-    // CLAUDE.md invariant: `flippingTime: 0` commits synchronously inside
+    // packages/core/AGENTS.md invariant: `flippingTime: 0` commits synchronously inside
     // `startAnimation`, with no frame clock involved at all.
     const { render, tick } = makeHarness();
     const trace: string[] = [];
@@ -783,7 +783,7 @@ describe('R5 — an animation never inherits a stale frame clock', () => {
   });
 
   test('the instant path still commits before the loop has ever ticked', () => {
-    // CLAUDE.md invariant. `startedAt` is never consulted on this path, so a
+    // packages/core/AGENTS.md invariant. `startedAt` is never consulted on this path, so a
     // null clock must not turn an instant turn into a deferred one.
     const { render } = makeHarness();
     const trace: string[] = [];

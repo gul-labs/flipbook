@@ -1244,7 +1244,7 @@ describe('V1 — a drag never inherits a fold the renderer was animating', () =>
 describe('V2 — the corner test and the direction test agree on the boundary', () => {
   test('the leaf’s own left column is a corner, because it is a BACK click', () => {
     // `flippingTime: 0` so the turn below lands synchronously and can be read
-    // off the page index — CLAUDE.md's instant-turn rule: nothing may treat a
+    // off the page index — packages/core/AGENTS.md's instant-turn rule: nothing may treat a
     // null `calc` after `flip()` as failure.
     const { book: app } = book({
       pageCount: 6,

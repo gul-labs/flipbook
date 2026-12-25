@@ -1,6 +1,6 @@
 /**
  * `readingDirection: 'rtl'` mirrors the TURN DIRECTION and never the pointer
- * coordinates (CLAUDE.md). The defect these tests pin (inventory I2) is the
+ * coordinates (packages/core/AGENTS.md). The defect these tests pin (inventory I2) is the
  * second-order version of that rule: `Render.convertToPage` derives local x
  * FROM the direction it is given, so handing it the already-mirrored direction
  * mirrored the coordinates too. A 30 px inward drag reported 92.5% progress in

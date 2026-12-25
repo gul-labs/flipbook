@@ -712,7 +712,7 @@ export class Flip {
     //   binding forwards it to `onTurnRejected`, and consumers would see a
     //   spurious failure for a satisfied request. Widening the event's public
     //   vocabulary to say so is a product decision, not this fix's to make
-    //   (AGENTS.md §5).
+    //   (AGENTS.md, "Maintainer decisions").
     //
     // Note the `finishAnimation()` above still runs: a turn already in flight is
     // committed first, so `current` is read after it lands. That is the same
@@ -1441,7 +1441,7 @@ export class Flip {
     // inside the x band except that one line is still a corner. That is the
     // diagonal heuristic being a poor fit for extreme aspect ratios, and
     // replacing it (a per-axis band, a fraction of each side) is a product
-    // decision about how big a corner IS — AGENTS.md §5, not this fix's to make.
+    // decision about how big a corner IS — AGENTS.md, "Maintainer decisions", not this fix's to make.
     // The `disableFlipByClick` consequence is bounded by the x clamp, which does
     // exclude the middle of a wide leaf.
     const cornerHeight = Math.min(operatingDistance, rect.height / 2);

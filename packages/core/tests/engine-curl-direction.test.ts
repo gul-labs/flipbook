@@ -1,7 +1,7 @@
 /**
  * THE FLAGSHIP INVARIANT, asserted where the engine actually decides it.
  *
- * `CLAUDE.md`: "The local curl is identical for both directions, ending at
+ * `packages/core/AGENTS.md`: "The local curl is identical for both directions, ending at
  * `to.x = -pageWidth` (`portraitCurlLocal`). BACK reads as a rightward
  * on-screen curl only because `convertPageToGlobal` mirrors x. A 'smarter'
  * back curl with `to.x > pageWidth` re-creates the slide-in regression."
@@ -52,7 +52,7 @@ function book(opts?: Parameters<typeof makeHtmlBook>[0]) {
  *
  * `flippingTime` must be real: an instant turn runs `onAnimateEnd`
  * synchronously inside `startAnimation` and tears the calculation down before
- * anything can read it (AGENTS.md §4).
+ * anything can read it (packages/core/AGENTS.md).
  */
 function finalLocalPoint(app: PageFlip, turn: () => void): Point {
   const render = testRender(app);
@@ -112,7 +112,7 @@ describe('the engine animates the SAME local curl for FORWARD and BACK', () => {
     expect(back.x).toBe(fwd.x);
 
     // And explicitly NOT the slide-in regression: a back curl aimed past the
-    // right edge is what `CLAUDE.md` names, and BACK's x mirror turns it into a
+    // right edge is what `packages/core/AGENTS.md` names, and BACK's x mirror turns it into a
     // leftward slide on screen.
     expect(back.x).toBeLessThan(0);
     expect(back.x).not.toBeGreaterThan(rect.pageWidth);

@@ -35,7 +35,7 @@ export default defineConfig({
       ],
       // Ratcheted 2026-08-28 to just under measured suite
       // (stmts ~90.2 / branches ~75.1 / fns ~95.1 / lines ~92.2).
-      // Floors only move UP (AGENTS.md §2). Per-file floors live in
+      // Floors only move UP (AGENTS.md, "Tests and gates"). Per-file floors live in
       // scripts/check-coverage-areas.mjs (also run from quality:ci).
       // Re-measured 2026-08-30, after canvas removal (ADR 0002): 97.85 lines /
       // 99.13 functions / 90.17 branches / 96.60 statements. Set ~1.5 points

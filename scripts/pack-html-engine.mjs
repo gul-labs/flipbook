@@ -93,10 +93,10 @@ console.log(`html-engine.js ${files.join('+')} ${bytes} B (${(bytes / 1000).toFi
 // B3.2 ~62.62 kB; B3.3–B3.4 elision helpers → 62_754 B. Ceiling 63_000 with
 // size-limit twins 63 / 15.5 / 17.4 kB.
 // PLAN-3.1 Campaign C (`turnProgress` event): measured 63_337 B raw /
-// 15.54 kB brotli / 17.57 kB gzip — feature may spend headroom (AGENTS.md, "Size budget").
+// 15.54 kB brotli / 17.57 kB gzip — feature may spend headroom (docs/QUALITY.md, "Policy").
 // Ceiling 63_500 with size-limit twins 63.5 / 15.6 / 17.6 kB.
 // F03 mid-turn resize cancel + F05 `cancelTurn`: measured 63_891 B raw /
-// 15.69 kB brotli / 17.68 kB gzip. Correctness + public API, AGENTS.md "Size budget".
+// 15.69 kB brotli / 17.68 kB gzip. Correctness + public API, docs/QUALITY.md "Policy".
 // Destroy-guard on Render.update (reentrancy): 63_930 B. Ceiling 64_000
 // with size-limit twins 64 / 15.7 / 17.7 kB.
 // Adopt orientation before nested flipNext (portrait step): 64_065 B.
@@ -137,7 +137,7 @@ if (bytes > RAW_ALARM_BYTES) {
       'This fails the build. Find out WHY it grew before deciding what to do:\n' +
       'a correctness fix or a feature may take the room, with an owner-approved\n' +
       'ceiling raise that says what was added. Deleting a public helper or\n' +
-      'golfing identifiers to buy back bytes is the wrong trade (AGENTS.md, "Size budget").',
+      'golfing identifiers to buy back bytes is the wrong trade (docs/QUALITY.md, "Policy").',
   );
   process.exit(1);
 }

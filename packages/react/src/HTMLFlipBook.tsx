@@ -998,7 +998,7 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
      * `enginePage` is `spread[0]`, so on the final landscape spread [4, 5] of a
      * six-page book it is 4 — below `pageCount - 1` — and the next control
      * stayed enabled at the end of every landscape book. That is the invariant
-     * CLAUDE.md documents ("turns are bounded by spreads, not page indices"),
+     * packages/core/AGENTS.md documents ("turns are bounded by spreads, not page indices"),
      * and it bit worst for the browse-mode reader these controls exist for.
      */
     const atStart = pageCount <= 0 || enginePage <= 0;

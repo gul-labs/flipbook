@@ -1,6 +1,6 @@
 # Quality gates and bundle size
 
-Working rules, architecture and invariants: [`AGENTS.md`](../AGENTS.md).
+Working rules: [`AGENTS.md`](../AGENTS.md).
 
 Lint / type strictness climb (Phases A–D: `no-unsafe-*`,
 `noUncheckedIndexedAccess`, `no-unnecessary-condition`, optional ratchets) is
@@ -30,13 +30,19 @@ hardening, 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /
 **The old "≤ 35 kB minified" target is retired.** Upstream itself is 44 kB;
 that target asked this fork to be smaller while doing more.
 
-### Policy (`AGENTS.md`, "Size budget")
+### Policy
 
-1. Dead code always goes.
-2. Working code never goes to buy bytes.
+The three ceilings (raw, brotli, gzip) are in `size-limit` in
+`packages/core/package.json`. `RAW_ALARM_BYTES` in
+`scripts/pack-html-engine.mjs` repeats the raw one and must equal it.
+
+1. Dead code always goes. Dead means no caller anywhere; an exported symbol is
+   public API, not dead code.
+2. Working code never goes to buy bytes: no deleted helper, guard or feature.
 3. A correctness fix or feature may spend the headroom — and say so in the
-   commit message.
-4. If a size gate fires, ask **why it grew**, not what can be deleted.
+   commit message, with the delta.
+4. If a size gate fires, ask **why it grew**, not what can be deleted. Raising a
+   ceiling is the maintainer's decision.
 
 `scripts/pack-html-engine.mjs` concatenates shipped chunks into one envelope.
 That is a **drift signal** (accidental dependency, broken tree-shake), not the

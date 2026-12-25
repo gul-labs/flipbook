@@ -104,7 +104,7 @@ export type Orientation = (typeof Orientation)[keyof typeof Orientation];
  * FORWARD (towards a higher page index) is performed by pulling the leaf on the
  * left, which is geometrically a BACK fold. Splitting them is what lets the fold
  * follow the finger while the turn still lands on the right page — the two
- * halves of CLAUDE.md's rule that `rtl` mirrors the turn direction and never the
+ * halves of packages/core/AGENTS.md's rule that `rtl` mirrors the turn direction and never the
  * pointer coordinates.
  *
  * Pure and total so the two callers that need it — {@link Render.setDirection}
@@ -1177,7 +1177,7 @@ export class Render {
    * mirrors the turn direction (`Flip.getDirectionByPoint`, `UI.swipeDirection`)
    * — but every geometric consumer of {@link Render.direction} then read that
    * already-mirrored value and mirrored the *coordinates* with it, which is the
-   * thing CLAUDE.md forbids: `convertToPage` derives local x from the direction,
+   * thing packages/core/AGENTS.md forbids: `convertToPage` derives local x from the direction,
    * so an RTL drag was measured against the half of the book the finger was not
    * on. A 30 px drag reported 92.5% progress instead of 7.5% and committed a
    * turn on release.

@@ -10,7 +10,7 @@
  * consumer's DOM, and an input mode that forgot half its job.
  *
  * Every test here was observed FAILING with its fix reverted, and against a
- * deliberately subtly-wrong variant of the fix (AGENTS.md §2). Where the
+ * deliberately subtly-wrong variant of the fix (AGENTS.md, "Tests and gates"). Where the
  * subtly-wrong variant is the interesting part, the comment says what it was.
  */
 // @vitest-environment jsdom

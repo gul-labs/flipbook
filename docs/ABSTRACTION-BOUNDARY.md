@@ -41,6 +41,24 @@ covers). The façade now answers directly:
 The old collaborator getters are symbol-keyed internals. Add a façade answer;
 never re-open a collaborator getter.
 
+## How a turn runs
+
+`PageFlip` is the façade and the event emitter. `loadFromHTML` creates its four
+collaborators:
+
+- **`UI`**: the host shell, input (one Pointer Events path) and resize. It builds
+  `.stf__parent > .stf__wrapper > .stf__block` and adopts the caller's page
+  elements into `.stf__block`.
+- **`Render`**: the animation-frame loop, layout rect, orientation, shadows,
+  z-order and local↔global coordinates.
+- **`Flip`**: the state machine (`READ`, `FOLD_CORNER`, `USER_FOLD`,
+  `FLIPPING`); the maths is in `FlipCalculation`.
+- **`PageCollection`**: pages and spreads, and which leaf moves.
+
+Input flows `UI` → `PageFlip.startUserTouch` / `userMove` / `userStop` → `Flip` →
+`Render.startAnimation(frames)` → per-frame `Flip.do()` → `Page.draw()`. The
+animation's `onAnimateEnd` commits the turn.
+
 ## Class pairs collapsed
 
 The former abstract/concrete pairs (`UI`/`HTMLUI`, `Page`/`HTMLPage`,
