@@ -38,6 +38,18 @@ does.
   gets frozen into your commit message's story.
 - **Stay in your assigned area.** If you were given the engine, don't "quickly
   fix" CI. Flag it instead.
+- **Local-only files go in `.local/`, never in the repo root, and never behind
+  `.git/info/exclude`.** Handoff notes, scratch plans and recovered files are
+  local. `.local/` is in `.gitignore`, so git, prettier and ESLint all skip it.
+  `.git/info/exclude` hides a file from `git status` on one machine and from
+  nothing else: the next agent cannot see it, and `prettier --check .` still
+  reads it. _What happened: a handoff note excluded that way sat in the root
+  for a month after its one task was finished. It never showed in `git status`
+  and it failed `quality:ci` in the primary checkout on a file nobody knew was
+  there, so every gate run had to move to a spare worktree._
+  `pnpm check:local-files` is the first step of `quality:ci` and names any such
+  file. Delete a handoff note when its tasks are done; if it is not yours, ask
+  the owner before removing it.
 
 ## 2. Correctness over green
 
@@ -271,6 +283,22 @@ as a recommendation the owner can veto, not as a question that blocks the work.
 - **Prove the publish artifact.** Before touching release code: delete `dist/`,
   `pnpm pack` both packages, list the tarballs, load the CJS entry in plain
   Node. Empty-tarball and broken-require bugs are found here, not on npm.
+- **A build output that nothing reads has not been verified.** Every file in
+  the tarball needs a check that consumes it the way a user's tool would: the
+  JS is loaded, the types are compiled by `fixtures/isolated-consumer`, the
+  source maps are followed by `pnpm check:source-maps`. _What happened: every
+  release up to 3.2.6 shipped an engine `.map` that described the bundle before
+  minification (5,900 lines of mappings beside a one-line file), and a React
+  `.map` one line out because the `"use client"` banner was added after the map
+  was written. Both were valid JSON with real source names in them, so every
+  existence check passed, for 1.3 MB of files that sent a debugger to the wrong
+  code. It was found only when a bundle inspector could map 0% of the engine._
+  Two rules follow:
+  1. When you add a build output, or a step that rewrites one after the bundler
+     has run (a banner, a concatenation, a second minifier), add the check that
+     reads the result in the same change, and prove it fails on the old output.
+  2. "The file exists", "it is valid JSON" and "the option is set in the config"
+     are not checks. `sourcemap: true` was set the whole time.
 - **CI runs Linux; your laptop does not.** Anything platform-shaped has to be
   verified for the runner, not just locally. Screenshot baselines are named
   `<name>-<project>-<platform>.png`, so a macOS-only set fails every CI run —
@@ -325,6 +353,8 @@ pnpm typecheck          # tsc --noEmit per package
 pnpm lint               # eslint flat config, repo-wide
 pnpm size               # size-limit on the packed html engine (75.7 kB raw / 19.5 kB brotli / 22 kB gzip)
 pnpm lint:canary        # proves each ESLint plugin still reports (part of quality:ci)
+pnpm check:source-maps  # follows each published .map back to its source (part of quality:ci; needs a build)
+pnpm check:local-files  # names files hidden only by .git/info/exclude (first step of quality:ci)
 node ./scripts/check-isolated-types.mjs   # pnpm-isolated consumer type fixture
 ```
 

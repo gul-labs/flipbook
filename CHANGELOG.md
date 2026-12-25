@@ -11,6 +11,7 @@ All notable changes to this monorepo will be documented in this file.
 ### Build
 
 - `pnpm check:source-maps` follows each published map from string literals in the built file back to the original line and fails if the text there differs. It is part of `quality:ci`.
+- `pnpm check:local-files` is the first step of `quality:ci`. It fails when a file is hidden from git only by `.git/info/exclude`, because prettier and ESLint still read such a file. Local notes belong in `.local/`.
 
 ## 3.2.6
 
