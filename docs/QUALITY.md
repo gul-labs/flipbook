@@ -1,6 +1,6 @@
 # Quality gates and bundle size
 
-Working rules: [`AGENTS.md`](../AGENTS.md). Architecture: [`CLAUDE.md`](../CLAUDE.md).
+Working rules, architecture and invariants: [`AGENTS.md`](../AGENTS.md).
 
 Lint / type strictness climb (Phases A–D: `no-unsafe-*`,
 `noUncheckedIndexedAccess`, `no-unnecessary-condition`, optional ratchets) is
@@ -30,7 +30,7 @@ hardening, 68 / 16.5 / 18.6 on 2026-09-27, 66 / 16.1 /
 **The old "≤ 35 kB minified" target is retired.** Upstream itself is 44 kB;
 that target asked this fork to be smaller while doing more.
 
-### Policy (`AGENTS.md` §2)
+### Policy (`AGENTS.md`, "Size budget")
 
 1. Dead code always goes.
 2. Working code never goes to buy bytes.

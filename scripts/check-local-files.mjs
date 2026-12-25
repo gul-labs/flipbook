@@ -52,7 +52,7 @@ if (stray.length > 0) {
   console.error(
     '\nMove them into .local/ (ignored by .gitignore, so every tool skips it) or\n' +
       'delete them, and remove their lines from .git/info/exclude. If one of them\n' +
-      'is not yours, ask its owner first (AGENTS.md §1).',
+      'is not yours, ask its owner first (AGENTS.md, "Workflow").',
   );
   process.exit(1);
 }

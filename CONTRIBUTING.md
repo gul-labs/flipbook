@@ -61,8 +61,8 @@ Demo-only Next lint rules (`@next/eslint-plugin-next`) are intentionally **not**
 ## AI agents
 
 If you are (or are directing) an AI coding agent, [`AGENTS.md`](AGENTS.md) is
-mandatory reading — it encodes the working standards this repo enforces, and
-`CLAUDE.md` documents the architecture and invariants.
+mandatory reading: it holds the working standards this repo enforces, the
+architecture and the invariants. `CLAUDE.md` only imports it.
 
 ## Principles
 
