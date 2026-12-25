@@ -14,7 +14,7 @@ import { ensureStylesFor } from '../styles';
 import { ALL_POINTERS } from '../Settings';
 import { FLIPBOOK_INTERACTIVE_SELECTOR } from '../interactive';
 import { DROP_POINTER_GESTURE, SET_ORIENTATION_STYLE } from '../internal';
-import { ENGINE_LEAF_CLASSES } from '../Page/Page';
+import { ENGINE_LEAF_CLASSES, leafClasses, originalClasses } from '../Page/Page';
 
 type SwipeData = {
   point: Point;
@@ -549,6 +549,7 @@ export class UI {
 
     // Or the entry keeps this UI, and the whole engine behind it, alive for as
     // long as the consumer keeps the page.
+    leafClasses.delete(item);
     leafOwner.delete(item);
     this.adopted.delete(item);
     return true;
@@ -590,9 +591,7 @@ export class UI {
           ? { ...inherited }
           : {
               cssText: item.style.cssText,
-              preexistingEngineClasses: ENGINE_LEAF_CLASSES.filter((name) =>
-                item.classList.contains(name),
-              ),
+              preexistingEngineClasses: originalClasses(item),
               // Captured HERE for the same reason the inline style is: after
               // the move below the node's neighbours are the engine's, not the
               // consumer's, and the original position is unrecoverable.

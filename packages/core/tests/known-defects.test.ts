@@ -1278,6 +1278,115 @@ describe('FB-D6 a page that is itself the odd element', () => {
   });
 });
 
+describe.each(['ltr', 'rtl'] as const)('FB-D16 cover density in %s', (readingDirection) => {
+  // makeHtmlBook with hardCovers declares its first page hard. Start empty so
+  // both covers below are inferred unless the test explicitly says otherwise.
+  const empty = () => makeBook({ pageCount: 0, hardCovers: true, readingDirection }).book;
+
+  function check(book: PageFlip, expected: string[]): void {
+    expect(book.getPageCount()).toBe(expected.length);
+    expected.forEach((density, index) => {
+      const page = testCollection(book).getPage(index);
+      expect(page.getDensity()).toBe(density);
+      expect(page.getDrawingDensity()).toBe(density);
+      const classes = page.getElement().classList;
+      expect([...classes].filter((name) => ['--hard', '--soft'].includes(name))).toEqual([
+        `--${density}`,
+      ]);
+    });
+  }
+
+  test.each(['adopted', 'portalled'])('%s pages follow both covers through edits', (kind) => {
+    const book = empty();
+    const [a, b, c, d, e] = makePages(5) as [
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+      HTMLElement,
+    ];
+    if (kind === 'portalled') book.getBlockElement().append(a, b, c, d, e);
+    book.updateFromHtml([b, c, d]);
+    check(book, ['hard', 'soft', 'hard']);
+    book.updateFromHtml([a, b, c, d]);
+    check(book, ['hard', 'soft', 'soft', 'hard']);
+    book.updateFromHtml([a, b, c, d, e]);
+    check(book, ['hard', 'soft', 'soft', 'soft', 'hard']);
+    book.updateFromHtml([b, c, d]);
+    check(book, ['hard', 'soft', 'hard']);
+    book.updateFromHtml([d, b, c]);
+    check(book, ['hard', 'soft', 'hard']);
+  });
+
+  test('author declarations survive a reorder and still control inner pages', () => {
+    const book = empty();
+    const soft = document.createElement('div');
+    const hard = document.createElement('div');
+    soft.dataset.density = 'soft';
+    hard.dataset.density = 'hard';
+    const inner = makePages(2);
+    book.loadFromHTML([soft, ...inner, hard]);
+    check(book, ['hard', 'soft', 'soft', 'hard']);
+    book.updateFromHtml([inner[0]!, soft, hard, inner[1]!]);
+    check(book, ['hard', 'soft', 'hard', 'hard']);
+    expect([soft.dataset.density, hard.dataset.density]).toEqual(['soft', 'hard']);
+    hard.dataset.density = 'soft';
+    soft.dataset.density = 'hard';
+    book.updateFromHtml([inner[0]!, soft, hard, inner[1]!]);
+    check(book, ['hard', 'hard', 'soft', 'hard']);
+  });
+
+  test('a page already taken by another book keeps its new cover density', () => {
+    const first = empty();
+    const second = empty();
+    const page = document.createElement('div');
+    const tag = `take-cover-${readingDirection}`;
+    customElements.define(
+      tag,
+      class extends HTMLElement {
+        static observedAttributes = ['class'];
+        attributeChangedCallback(): void {
+          if (!second.getPageCount()) second.updateFromHtml([page, ...makePages(2)]);
+        }
+      },
+    );
+    // The trigger runs after adoption but before the first book stamps page.
+    first.updateFromHtml([document.createElement(tag), page, ...makePages(2)]);
+    expect(page.parentElement).toBe(second.getBlockElement());
+    check(second, ['hard', 'soft', 'hard']);
+  });
+
+  test('only the engine’s hard class comes off when both covers move inside', () => {
+    const book = empty();
+    const own = document.createElement('div');
+    own.className = 'mine --hard';
+    const inferred = document.createElement('div');
+    book.updateFromHtml([own, inferred]);
+    book.updateFromHtml([...makePages(1), own, inferred, ...makePages(1)]);
+    expect(own.classList.contains('--hard')).toBe(true);
+    expect(inferred.classList.contains('--hard')).toBe(false);
+    book.clear();
+    expect([own.className, inferred.className]).toEqual(['mine --hard', '']);
+  });
+
+  test('a second book takes over a cover and returns the author’s classes', () => {
+    const first = empty();
+    const second = empty();
+    const cover = document.createElement('div');
+    cover.className = 'mine --soft';
+    const own = document.createElement('div');
+    own.className = 'mine --hard';
+    first.getBlockElement().append(cover, own);
+    first.updateFromHtml([cover, own]);
+    check(first, ['hard', 'hard']);
+    second.loadFromHTML([document.createElement('div'), cover, own]);
+    first.destroy();
+    check(second, ['hard', 'soft', 'hard']);
+    second.clear();
+    expect([cover.className, own.className]).toEqual(['mine --soft', 'mine --hard']);
+  });
+});
+
 describe('ordinary pages are written to as in 3.2.3', () => {
   const names = (pages: Iterable<Element>): string[] =>
     Array.from(pages, (page) => [...page.classList].sort().join(' '));

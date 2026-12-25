@@ -17,7 +17,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | Section                  | May reopen locked surface?          |
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
-| Known defects            | FB-D1, FB-D16                       |
+| Known defects            | none open                           |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -48,15 +48,8 @@ Rejected / never: TRIAGED-BACKLOG §5.
 
 ## Known defects (audit 2026-12-23)
 
-Each was reproduced with an executed probe. The open ones need a design decision, or the fix is riskier than the defect.
+Each was reproduced with an executed probe. None is open. FB-D1 (odd page count with hard covers) is kept as it is by the owner's decision of 2026-12-24 and described in [KNOWN-LIMITATIONS.md](./KNOWN-LIMITATIONS.md); FB-D18 and FB-D22 to FB-D25 are there too, each with the reason it is not fixed.
 
-- [ ] **FB-D1 Odd page count with `hardCovers`, landscape: the lone inner page
-      changes sides.** Five pages lay out as `[0], [1,2], [3], [4]` (contract
-      B2, locked). Turning forward to `[3]` lays page 3 on the left; at commit
-      it rests on the right (`PageCollection.showSpread`). Resting it on the
-      left would make the turn back from `[4]` jump instead, because a real book
-      has a blank page there. Needs an owner decision on the layout. Workaround:
-      give a hard-cover book an even page count.
 - [x] **FB-D2 A parked mouse peel set the direction of a touch drag.** A drag
       now goes the way of its own start point; one from the hovered corner goes
       on with the same fold. Proven with synthetic events, not on a hybrid
@@ -106,17 +99,10 @@ Each was reproduced with an executed probe. The open ones need a design decision
       the copy and looks up its source by tree position. A player added by a
       custom element no longer shifts the frames of later players or leaves
       the last one live. (2026-12-24)
-- [ ] **FB-D16 A cover that an update turns into an inner page keeps `--hard`
-      beside `--soft`.** It is drawn soft, but host CSS written for
-      `.stf__item.--hard` still matches it. The `Page` constructor adds the class
-      of the new density and takes nothing off, because a `--hard` there can be the
-      host's own (`packages/core/src/Page/Page.ts:173`). The same in 3.2.3. An
-      author's own `--soft` or `--hard` beside the engine's class is the same open
-      question, for every load: the page has both while it is in the book.
-      Tracking the original classes across updates also covered portalled pages,
-      but the trial measured 74,909 bytes raw, 19,305 brotli and 21,770 gzip
-      with the other fixes. That exceeds the limits by 159, 55 and 20 bytes.
-      (2026-12-24)
+- [x] **FB-D16 Cover density after an update.** When a cover moves inside
+      the book, it loses the engine's `--hard` class. The page's own
+      `data-density` applies again. This also works for portalled pages
+      and pages handed to another book. (2026-12-24)
 - [x] **FB-D17 Invalid pages in `updateFromHtml`.** Check the incoming
       elements and their required DOM properties before dropping any old page.
       The old pages remain in the book and can still turn after rejection.

@@ -126,7 +126,10 @@ console.log(`html-engine.js ${files.join('+')} ${bytes} B (${(bytes / 1000).toFi
 // plus about 1% (2026-12-24): 74.75 / 19.25 / 21.75 kB. A first attempt to fit
 // 70 / 18 / 20.2 kB by rewriting working 3.2.3 code caused regressions and
 // was undone.
-const RAW_ALARM_BYTES = 74_750;
+// 2026-12-24, later: FB-D16 (a former cover keeps no engine --hard): 74.94 kB
+// raw / 19.32 kB brotli / 21.81 kB gzip. The owner approved measured plus about
+// 1% again: 75.7 / 19.5 / 22 kB.
+const RAW_ALARM_BYTES = 75_700;
 
 if (bytes > RAW_ALARM_BYTES) {
   console.error(
