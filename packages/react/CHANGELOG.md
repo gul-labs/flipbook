@@ -1,5 +1,13 @@
 # @gullabs/react-flipbook
 
+## 3.2.6
+
+### Patch Changes
+
+- c4489fa: Remove stale cover classes when pages move inside a book or between books, preserving the author's density declarations.
+- Updated dependencies [c4489fa]
+  - @gullabs/flipbook-core@3.2.6
+
 ## 3.2.5
 
 ### Patch Changes

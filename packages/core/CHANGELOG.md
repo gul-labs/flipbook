@@ -1,5 +1,11 @@
 # @gullabs/flipbook-core
 
+## 3.2.6
+
+### Patch Changes
+
+- c4489fa: Remove stale cover classes when pages move inside a book or between books, preserving the author's density declarations.
+
 ## 3.2.5
 
 ### Patch Changes
