@@ -10,5 +10,15 @@ for (const name of ['index.js', 'index.cjs']) {
   const src = readFileSync(file, 'utf8');
   if (src.startsWith('"use client"') || src.startsWith("'use client'")) continue;
   writeFileSync(file, banner + src);
+  // The banner pushes every line down by one. A source map's `mappings` holds
+  // one `;`-separated group per generated line, so a leading `;` moves the map
+  // down with the code. Without it every position was one line out
+  // (`scripts/check-source-maps.mjs` guards this).
+  const mapFile = `${file}.map`;
+  if (existsSync(mapFile)) {
+    const map = JSON.parse(readFileSync(mapFile, 'utf8'));
+    map.mappings = `;${map.mappings}`;
+    writeFileSync(mapFile, JSON.stringify(map));
+  }
   console.log('bannered', file);
 }
