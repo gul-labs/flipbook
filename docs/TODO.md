@@ -18,6 +18,7 @@ This page is the **checklist** of open items beside the locked 3.0 surface
 | ------------------------ | ----------------------------------- |
 | Honesty / docs (do next) | No                                  |
 | Known defects            | none open                           |
+| Limitations to revisit   | Depends on the design chosen        |
 | API additions            | No — additive only                  |
 | Contract amendments      | **Yes — owner + ADR required**      |
 | Conditional              | Evidence gate first                 |
@@ -143,6 +144,49 @@ Each was reproduced with an executed probe. None is open. FB-D1 (odd page count 
       (2026-12-24)
 
 ---
+
+## Limitations to revisit (find a proper solution)
+
+Owner, 2026-12-24: these are accepted as limitations for now, not closed. Each
+is described in [KNOWN-LIMITATIONS.md](./KNOWN-LIMITATIONS.md) with what was
+tried. A quick fix was built and reverted for each, so start from a design
+with its alternatives written down, not from another patch. The bar for a
+fix: no difference from the last release in ordinary use (`pnpm
+compare:release`, both browser suites) apart from the declared one.
+
+- [ ] **FB-D1 Odd page count with `hardCovers`, in landscape: the lone inner
+      page changes sides.** Section "Odd page count with hard covers, in
+      landscape". Either resting side makes one of the two turns jump, because a
+      real book has a blank page there. To look at: a blank facing leaf drawn by
+      the engine, behind an option, so both turns are continuous. Changes the
+      layout contract (B2): owner and an ADR first.
+- [ ] **FB-D18 Pages handed over between two copies of the engine.** Section
+      "Two copies of the engine on one page". A shared last-owner record
+      (`8033d03`, and again in the 3.2.5 round) cannot tell a temporary loan
+      from a transfer. To look at: a shared record that keeps the whole chain
+      of owners with each one's place for the page, under a versioned
+      `Symbol.for` key, or refusing a page another copy still shows.
+- [ ] **FB-D22 With `flippingTime={0}`, an editor on the page turned to does
+      not always take the focus** (React). Section "An editor mounted during an
+      instant turn". The editor mounts before the frame that makes its page
+      visible. To look at: making the page visible in the same task as the
+      instant turn's commit, so nothing mounts while it is hidden.
+- [ ] **FB-D23 The browser blurs a control before React renders the turn**
+      (React). Section "Blur before React commits". The old render's `onBlur`
+      runs. To look at: whether the binding can move focus itself before the
+      engine hides the page, so the blur happens under the render the consumer
+      expects; document the event order whatever the outcome.
+- [ ] **FB-D24 A shown page can stay `inert` until React's next render**
+      (React). Section "A visible page can still be inert". Opening the page
+      before or right after the consumer's handler reordered page events
+      (`485f2b9`, `abdf2b0`). To look at: hiding pages from focus without the
+      `inert` attribute on the page element (a wrapper the page's own callbacks
+      cannot observe), so opening a page runs no page code.
+- [ ] **FB-D25 Steady turning with `lazyRadius` and component pages loses
+      turns** (React). Section "Continuous turning with lazy component pages".
+      6, 7 and 8 of 9 turns at radius 1, 2 and 3. To look at: replacing a
+      single leaf in the engine without reloading the collection (see FB-C2
+      below), which needs engine bytes and so a size decision.
 
 ## API additions (additive)
 
