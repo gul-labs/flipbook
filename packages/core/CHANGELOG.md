@@ -1,5 +1,11 @@
 # @gullabs/flipbook-core
 
+## 3.2.5
+
+### Patch Changes
+
+- 388bcbf: Keep portrait fold media paired with its source, reject invalid page updates before dropping old pages, and recover keyboard focus when an arriving React editor is hidden.
+
 ## 3.2.4
 
 ### Patch Changes
