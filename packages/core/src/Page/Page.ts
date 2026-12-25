@@ -105,6 +105,20 @@ export const ENGINE_LEAF_CLASSES = [
   '--shown',
 ] as const;
 
+// FB-D16. A new Page can wrap the same leaf on every update. Keep its
+// original classes across those wrappers, even for pages portalled straight
+// into the block (no UI adoption) and later handed to another book.
+export const leafClasses = new WeakMap<HTMLElement, string[]>();
+
+export function originalClasses(element: HTMLElement): string[] {
+  let names = leafClasses.get(element);
+  if (!names) {
+    names = ENGINE_LEAF_CLASSES.filter((name) => element.classList.contains(name));
+    leafClasses.set(element, names);
+  }
+  return names;
+}
+
 /**
  * Class representing a book page as an HTML Element.
  *
@@ -169,8 +183,15 @@ export class Page {
 
     this.leaf = element;
     this.element = element;
-    // One write: it can run the page's own code, and that may hand the page back.
-    element.classList.add('stf__item', `--${density}`);
+    // Drop only an engine stamp. One write: the page's own code can hand
+    // it back or give it to another book on any class change.
+    if (render.hasLost(this)) return;
+    const original = originalClasses(element);
+    const classes = new Set(element.classList);
+    const opposite = density === PageDensity.HARD ? '--soft' : '--hard';
+    if (!original.includes(opposite)) classes.delete(opposite);
+    classes.add('stf__item').add(`--${density}`);
+    element.classList.value = [...classes].join(' ');
   }
 
   public newTemporaryCopy(): Page {

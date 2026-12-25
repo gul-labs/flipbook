@@ -96,8 +96,8 @@ does.
 
   What the numbers actually are: the spec (§5) says **≤ 35 kB minified** and
   that target is **retired** (upstream itself is 44 kB). The packed HTML engine
-  ceilings are **74.75 kB raw / 19.25 kB brotli / 21.75 kB gzip** (2026-12-24,
-  owner-approved for the 3.2.4 defect fixes), set with headroom for a real
+  ceilings are **75.7 kB raw / 19.5 kB brotli / 22 kB gzip** (2026-12-24,
+  owner-approved for the FB-D16 fix in 3.2.6), set with headroom for a real
   feature rather than pinned to wherever the code happened to sit. Closing the
   35 kB number would mean removing features (RTL, a11y, the index and null
   guards), not shaving identifiers. See `docs/QUALITY.md`.
@@ -323,7 +323,7 @@ pnpm test               # vitest run, both projects
 pnpm build              # tsup per package (see caveat below)
 pnpm typecheck          # tsc --noEmit per package
 pnpm lint               # eslint flat config, repo-wide
-pnpm size               # size-limit on the packed html engine (74.75 kB raw / 19.25 kB brotli / 21.75 kB gzip)
+pnpm size               # size-limit on the packed html engine (75.7 kB raw / 19.5 kB brotli / 22 kB gzip)
 pnpm lint:canary        # proves each ESLint plugin still reports (part of quality:ci)
 node ./scripts/check-isolated-types.mjs   # pnpm-isolated consumer type fixture
 ```
@@ -487,8 +487,9 @@ tears the book down mid-animation.
 ## Known gaps in the current state
 
 - **Bundle size.** The packed HTML engine after the 2026-12-23 defect fixes
-  (3.2.4) is **74.71 kB raw / 19.21 kB brotli / 21.69 kB gzip** (size-limit)
-  against owner-approved ceilings of **74.75 / 19.25 / 21.75 kB** (2026-12-24). In
+  and the FB-D16 fix (3.2.6) is **74.94 kB raw / 19.32 kB brotli / 21.81 kB gzip**
+  (size-limit) against owner-approved ceilings of **75.7 / 19.5 / 22 kB**
+  (2026-12-24). In 3.2.4 it was 74.71 / 19.21 / 21.69 against 74.75 / 19.25 / 21.75. In
   3.2.3 it was 67.54 / 17.16 / 19.26 against 68 / 17.2 / 19.4. On
   2026-09-28 it was 68.329 / 16.712 / 18.937 against 69 / 16.8 / 19.0. The
   2026-09-27 snapshot measured 67.058 / 16.339 / 18.493 against 68 / 16.5 /

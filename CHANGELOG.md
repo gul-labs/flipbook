@@ -2,7 +2,17 @@
 
 All notable changes to this monorepo will be documented in this file.
 
-## Unreleased
+## 3.2.6
+
+### Fixed
+
+- **FB-D16** A cover that becomes an inner page after `updateFromHtml` or a move to another book loses the engine’s `--hard` class and uses the page’s own `data-density` again.
+
+### Size
+
+- The HTML engine is **74.94 kB raw / 19.32 kB brotli / 21.81 kB gzip** (3.2.5: 74.69 / 19.22 / 21.70). The FB-D16 fix costs 0.25 kB raw. The ceilings are now **75.7 kB raw / 19.5 kB brotli / 22 kB gzip** (owner-approved 2026-12-24: measured size plus about 1%).
+
+## 3.2.5
 
 ### Fixed
 

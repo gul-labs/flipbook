@@ -77,6 +77,17 @@ out of the book first: `updateFromHtml([])`, then `updateFromHtml(pages)`, then
 `turnToPage` to the page the reader was on. In the React binding React orders the
 pages.
 
+### Odd page count with hard covers, in landscape
+
+Five pages with `hardCovers` lay out as `[0], [1,2], [3], [4]` (contract B2,
+locked). The lone inner page is drawn on the left while the turn to it runs and
+rests on the right when the turn has landed (`PageCollection.showSpread`).
+Resting it on the left would make the turn back from the back cover jump
+instead, because a real book has a blank page there.
+
+**FB-D1.** Kept as it is by the owner's decision of 2026-12-24. Give a
+hard-cover book an even page count.
+
 ### Two copies of the engine on one page
 
 Pages handed from a book of one copy of the engine to a book of another copy (two
