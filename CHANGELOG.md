@@ -2,6 +2,16 @@
 
 All notable changes to this monorepo will be documented in this file.
 
+## 3.2.7
+
+### Fixed
+
+- **Source maps** The published `.map` files now describe the files beside them. The engine's map described the bundle before minification, so every position in the one-line `index.js` resolved to the wrong code. The React package's map was one line out, because the `"use client"` banner was added after the map was written. The JavaScript itself is byte-for-byte unchanged.
+
+### Build
+
+- `pnpm check:source-maps` follows each published map from string literals in the built file back to the original line and fails if the text there differs. It is part of `quality:ci`.
+
 ## 3.2.6
 
 ### Fixed

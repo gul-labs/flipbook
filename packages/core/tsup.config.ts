@@ -57,6 +57,11 @@ const terserOptions: MinifyOptions = {
     ecma: 2020,
     wrap_func_args: false,
   },
+  // tsup's terser step asks terser for a map only when this is set. Without
+  // it terser returned none, tsup kept the map esbuild had written for the
+  // unminified bundle, and the published `.map` described 5,900 lines of code
+  // beside a one-line file. `scripts/check-source-maps.mjs` guards the result.
+  sourceMap: true,
 };
 
 export default defineConfig({
