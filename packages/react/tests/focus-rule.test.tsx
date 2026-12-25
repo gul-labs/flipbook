@@ -1295,6 +1295,36 @@ test.each(
   },
 );
 
+test.each(['control', 'parent'])(
+  'FB-D26 focus returns to the book when the arriving %s is hidden',
+  async (what) => {
+    const EditorThatHides = () => {
+      const field = useRef<HTMLInputElement>(null);
+      useLayoutEffect(() => {
+        const input = field.current!;
+        focusIfReachable(input);
+        expect(document.activeElement).toBe(input);
+        input.blur();
+        (what === 'control' ? input : input.parentElement!).hidden = true;
+      }, []);
+      return (
+        <div>
+          <input ref={field} data-editor="" />
+        </div>
+      );
+    };
+    const { mount, book, root } = await openBook(
+      (n, at) => (n === 0 ? <input /> : n === 1 && at === 1 ? <EditorThatHides /> : n),
+      { flippingTime: 400 },
+    );
+    mount.querySelector('input')!.focus();
+    book.flipNext();
+    await settled();
+    expect(mount.querySelector('[data-editor]')?.closest('[hidden]')).toBeTruthy();
+    expect(document.activeElement === root).toBe(true);
+  },
+);
+
 test('a control of the page turned to that had the focus, and goes with the turn, leaves it to the book', async () => {
   const had: Array<Element | null> = [];
   // Gone again before the book looks after the focus.

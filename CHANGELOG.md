@@ -4,6 +4,19 @@ All notable changes to this monorepo will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- **FB-D15** A custom element that adds media while a portrait fold is copied no longer shifts later video frames or leaves a live player in the fold.
+- **FB-D17** `updateFromHtml` checks incoming page elements before removing old ones. An invalid node or an unreadable page property no longer leaves the old book missing pages.
+- **FB-D26** React restores focus to the book when a blurred control on the arriving page or its parent is now `hidden`.
+- **FB-D27** A regression test now checks that disconnecting a stale fold copy cannot briefly hide a page that its callback just brought back into view.
+
+### Size
+
+- The HTML engine is **74.69 kB raw / 19.22 kB brotli / 21.70 kB gzip** (3.2.4: 74.71 / 19.21 / 21.69), inside the ceilings of 74.75 / 19.25 / 21.75.
+
+## 3.2.4
+
 ### Fixed — core
 
 - **Replacing pages.** A resize from a page being added or removed by `updateFromHtml` announces the move once, with the new page count. It also leaves dropped pages free of the engine's side classes. The book releases its reference to the previous collection after an update or reload.

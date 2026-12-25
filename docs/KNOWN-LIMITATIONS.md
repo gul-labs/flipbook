@@ -52,6 +52,10 @@ page itself, as 3.2.3 did. `cloneNode` may be the page's own on purpose, and goi
 past the page for the others would add work to every frame of a turn. A page that
 hides one of them behind something else cannot be used.
 
+`updateFromHtml` checks incoming nodes before releasing pages (FB-D17).
+It cannot roll back arbitrary DOM changes made by a callback or protect
+against a property that starts throwing after the check.
+
 ### Reading order after a reorder in Safari
 
 When `updateFromHtml` gets pages that are already in the book in another order,
@@ -80,10 +84,29 @@ bundles, or CJS beside ESM) from inside a callback can be lost or restored out o
 order. The same in 3.2.3. A page that is on screen in a book of another copy is not
 hidden.
 
-**Why:** which book has a page is recorded per copy
-(`packages/core/src/UI/UI.ts:97`).
+**FB-D18.** Each bundle tracks the last owner separately
+(`packages/core/src/UI/UI.ts:97`). A shared record in `8033d03` broke the
+order of partially returned pages and was removed in `2961379`. The later
+FB-D19 repair handled that early return in a two-copy retest, but sharing
+still broke temporary borrowing. When book B borrowed the visible page from
+a live book A and closed first, it returned the page to the original markup,
+leaving A without it. In 3.2.4 it goes back into A's block. A last-owner
+record alone cannot distinguish a temporary loan from a transfer.
 
-**What to do:** use one copy of the engine per page.
+Use one copy of the engine and finish releasing pages before reusing them.
+
+### Focus during handback and testing
+
+**FB-D27.** When a second book gives pages back before their siblings return,
+`UI.restorePosition` sometimes has to move a page again to recover the original
+markup order. `insertBefore` can blur a field in that page. A page already in
+place is left alone. Restore focus after both books finish if needed.
+
+The 3.2.4 audit compared the React binding against 3.2.3. Seven of 400 seeds
+differed only in focus. Seeds 74, 158 and 342 ended on the book instead of
+the body, consistent with focus recovery. Seeds 29, 245, 308 and 364 focused
+an inert page in the harness. A browser blocks that focus, so these four
+cases do not establish browser behavior.
 
 ### Mid-fold paint residue
 
@@ -99,6 +122,51 @@ After the frame-discipline work, `Page.applyEngineStyle` skips when the stamp
 string is unchanged. A consumer who mutates engine-owned inline properties
 **during** an animation only gets overwritten on the next frame whose stamp
 differs. Normal React/vanilla usage is unaffected.
+
+## React turns and focus
+
+### An editor mounted during an instant turn
+
+**FB-D22.** React can mount the editor before the frame that applies
+`--shown` (`Render.setRightPage` schedules a frame). An editor that tries to
+focus itself while its page still has `visibility: hidden` misses its chance.
+In the 3.2.4 browser probe the editor received focus in 4 of 30 instant turns.
+Holding the frame in a test reproduced the hidden editor at mount. The
+binding cannot infer which editor wanted focus or safely retry its request
+after the user has moved elsewhere. Focus the editor from the host once
+its page is visible and no longer inert.
+
+### Blur before React commits
+
+**FB-D23.** A browser can blur a control when the engine hides its page,
+before React commits the turn. Only the previous render's `onBlur` exists
+then. The audit observed this in 22 of 64 browser runs (23 of 64 in 3.2.3).
+A blur during a suspended transition also reached that handler in a test.
+React cannot retroactively deliver the browser event to a later handler.
+Use the engine's current page if the handler needs the latest position.
+
+### A visible page can still be inert
+
+**FB-D24.** During a suspended jump or instant turn the engine can show the
+new page while React still has the old spread committed. The arriving page
+can remain `inert` until the next render. Wait for that commit before focusing
+a control. Removing `inert` before `onPageChange` ran custom-element redirects
+first (events 2, 1 instead of 1, 2). Doing it immediately after the handler
+still ran inside the jump, where redirects were refused, and lost focus on
+replacement. See `485f2b9`, `abdf2b0` and the redirect cases in
+`packages/react/tests/reachable-pages.test.tsx`.
+
+### Continuous turning with lazy component pages
+
+**FB-D25.** In both orientations, nine rapid turns with component pages
+completed six, seven and eight turns at `lazyRadius` 1, 2 and 3 respectively
+(`packages/react/tests/lazy-component-pages.test.tsx`). React replaces a
+component's placeholder with a different DOM node. The core can only
+replace the collection, which cancels the current turn. Waiting indefinitely
+would keep a blank page on screen when turns overlap. Replacing a single
+leaf during a turn would require a new core API (FB-D8). Wrap each component
+in a stable host element such as a `div`, or wait for a turn to settle
+before asking for another.
 
 ## Mobile / live HTML
 

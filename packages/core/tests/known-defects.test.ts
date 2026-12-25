@@ -900,6 +900,69 @@ describe('FB-D6 a page whose copy is built differently', () => {
   });
 });
 
+test('FB-D15 clone-only players are silenced without shifting the following frames', () => {
+  const load = vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
+  let cloning = false;
+  customElements.define(
+    'adds-player',
+    class extends HTMLElement {
+      constructor() {
+        super();
+        if (cloning) this.innerHTML = '<video data-id="extra" autoplay></video>';
+      }
+    },
+  );
+  const { book, pages } = makeBook({ flippingTime: 400 });
+  const page = pages[0] as HTMLElement;
+  page.innerHTML =
+    '<adds-player></adds-player><video data-id="first"></video><p><video data-id="last"></video></p>';
+  // The detached clone has no playback position and would show the poster.
+  const last = page.querySelector('p video') as HTMLVideoElement;
+  last.poster = 'data:image/png,';
+  last.currentTime = 5;
+  cloning = true;
+  expect(book.flipNext()).toBe(true);
+  const copy = book.getBlockElement().querySelector('[data-stf-clone]')!;
+  expect(copy.querySelectorAll('video')).toHaveLength(0);
+  expect(copy.querySelector(':scope > canvas')?.getAttribute('data-id')).toBe('first');
+  expect(copy.querySelector('p canvas')?.getAttribute('data-id')).toBe('last');
+  expect(copy.querySelector('p canvas')?.hasAttribute('data-stf-poster')).toBe(false);
+  expect(load).toHaveBeenCalledTimes(3);
+  expect(page.querySelectorAll('video')).toHaveLength(2);
+});
+
+test.each(['text', 'object', 'ancestor', 'xml', 'dataset', 'style'] as const)(
+  'FB-D17 a bad update (%s) leaves every old page usable',
+  (kind) => {
+    const { book, pages, host } = makeBook({ pageCount: 6 });
+    const bad = {
+      ancestor: host,
+      text: document.createTextNode('x'),
+      xml: document.createElementNS(null, 'leaf'),
+      object: { nodeType: 1 },
+      dataset: document.createElement('div'),
+      style: document.createElement('div'),
+    }[kind];
+    if (kind === 'style' || kind === 'dataset') {
+      Object.defineProperty(bad, kind, {
+        get() {
+          throw new Error(kind);
+        },
+      });
+    }
+    const added = document.createElement('div');
+    expect(() =>
+      book.updateFromHtml([pages[0] as HTMLElement, added, bad as HTMLElement]),
+    ).toThrow();
+    expect(leavesIn(book)).toHaveLength(6);
+    expect(added.parentNode).toBeNull();
+    expect(pages.every((page) => page.parentNode === book.getBlockElement())).toBe(true);
+    book.turnToPage(3);
+    expect(book.flipNext()).toBe(true);
+    expect(book.getCurrentPageIndex()).toBe(4);
+  },
+);
+
 describe('FB-D6 no page content stops a turn', () => {
   const turn = (html: string, prepare?: (page: HTMLElement) => void) => {
     const { book, pages } = makeBook({ pageCount: 4, flippingTime: 400 });

@@ -14,15 +14,15 @@ checklist is the open list.
 This page is the **checklist** of open items beside the locked 3.0 surface
 ([API-CONTRACT.md](./API-CONTRACT.md)).
 
-| Section                  | May reopen locked surface?            |
-| ------------------------ | ------------------------------------- |
-| Honesty / docs (do next) | No                                    |
-| Known defects            | FB-D1, FB-D15 to FB-D18, FB-D22 to 27 |
-| API additions            | No — additive only                    |
-| Contract amendments      | **Yes — owner + ADR required**        |
-| Conditional              | Evidence gate first                   |
-| Internal / architecture  | No (unless it changes public types)   |
-| Examples & OSS polish    | No                                    |
+| Section                  | May reopen locked surface?          |
+| ------------------------ | ----------------------------------- |
+| Honesty / docs (do next) | No                                  |
+| Known defects            | FB-D1, FB-D16                       |
+| API additions            | No — additive only                  |
+| Contract amendments      | **Yes — owner + ADR required**      |
+| Conditional              | Evidence gate first                 |
+| Internal / architecture  | No (unless it changes public types) |
+| Examples & OSS polish    | No                                  |
 
 Accepted constraints that are **not** work items:
 [KNOWN-LIMITATIONS.md](./KNOWN-LIMITATIONS.md).  
@@ -102,37 +102,25 @@ Each was reproduced with an executed probe. The open ones need a design decision
       `flipPrev`** reaches the caller. (2026-12-23)
 - [x] **FB-D14 A fast flick took its direction from the first move, not the
       press.** A drag now goes the way it was pressed. (2026-12-23)
-- [ ] **FB-D15 Media in the fold copy is paired by position in a list.** When a
-      custom element adds a `<video>` (or another embed) to itself while the page
-      is cloned, every later embed in the copy gets the picture of the one before
-      it, and the last one stays a live player for the turn
-      (`packages/core/src/Page/Page.ts:827`, `freezeCloneMedia`). The same in
-      3.2.3. Scroll offsets and `<select>` choices are paired by tree position
-      (`copyOf`), which is the likely fix. (2026-12-24)
+- [x] **FB-D15 Media in the fold copy.** The engine checks every embed in
+      the copy and looks up its source by tree position. A player added by a
+      custom element no longer shifts the frames of later players or leaves
+      the last one live. (2026-12-24)
 - [ ] **FB-D16 A cover that an update turns into an inner page keeps `--hard`
       beside `--soft`.** It is drawn soft, but host CSS written for
       `.stf__item.--hard` still matches it. The `Page` constructor adds the class
       of the new density and takes nothing off, because a `--hard` there can be the
-      host's own (`packages/core/src/Page/Page.ts:177`). The same in 3.2.3. An
+      host's own (`packages/core/src/Page/Page.ts:173`). The same in 3.2.3. An
       author's own `--soft` or `--hard` beside the engine's class is the same open
       question, for every load: the page has both while it is in the book.
+      Tracking the original classes across updates also covered portalled pages,
+      but the trial measured 74,909 bytes raw, 19,305 brotli and 21,770 gzip
+      with the other fixes. That exceeds the limits by 159, 55 and 20 bytes.
       (2026-12-24)
-- [ ] **FB-D17 An `updateFromHtml` that throws after dropping pages leaves the
-      book without them.** `UI.updateItems` takes the dropped pages out of the DOM
-      (`packages/core/src/UI/UI.ts:693`) before the new ones go in and are built
-      (`packages/core/src/PageFlip.ts:935`). If either throws, for instance on an
-      item that is not an element, the engine keeps the old collection: a book of
-      six still counts six with one in the block, `turnToPage(3)` lands on a page
-      that is not in the document, and `flipNext()` returns `false`. An error of
-      the caller, and the same in spirit in 3.2.3. (2026-12-24)
-- [ ] **FB-D18 Pages handed over between two copies of the engine.** From a book of
-      one copy to a book of another (two bundles, or CJS beside ESM), from inside a
-      callback, pages can be lost or restored out of order. Which book has a page is
-      recorded per copy (`packages/core/src/UI/UI.ts:97`, `leafOwner`), so neither
-      copy can tell that the other took it. The same in 3.2.3. One record shared by
-      all copies was tried and taken out again: a book that was handed some of the
-      pages, and gave them back first, put them after the rest. See
-      [KNOWN-LIMITATIONS](./KNOWN-LIMITATIONS.md#two-copies-of-the-engine-on-one-page).
+- [x] **FB-D17 Invalid pages in `updateFromHtml`.** Check the incoming
+      elements and their required DOM properties before dropping any old page.
+      The old pages remain in the book and can still turn after rejection.
+      This is a preflight check. See [limits on custom page members](./KNOWN-LIMITATIONS.md#members-of-its-own-that-a-page-must-not-have).
       (2026-12-24)
 - [x] **Reentrant navigation.** At fff4f15, a caught orientation error left
       the turn barrier open (`PageFlip.ts:835`). An invalid `flipToPage` could
@@ -158,40 +146,14 @@ Each was reproduced with an executed probe. The open ones need a design decision
 - [x] **FB-D21 Side classes on dropped pages.** A resize while `updateFromHtml`
       releases a page no longer puts `--left` or `--right` back on it. The new
       collection sets the sides when it opens. (2026-12-24)
-- [ ] **FB-D22 With `flippingTime={0}`, an editor on the page turned to does not
-      always take the focus** (React). A control that focuses itself as it is
-      mounted on the arriving page got the focus in 4 of 30 browser runs; the
-      book took it in the others. The same in 3.2.3. Not reproduced with an
-      animated turn. (2026-12-24)
-- [ ] **FB-D23 The browser can blur a control before React renders the turn**
-      (React), so the `onBlur` of the render before the turn runs, not the one
-      the turn's render would have set (22 of 64 browser runs; 23 of 64 in
-      3.2.3). (2026-12-24)
-- [ ] **FB-D24 A shown page can stay `inert` until React's next render**
-      (React). `inert` follows the render, not the engine's event. While a jump
-      or an instant turn is suspended (Suspense, a transition), the page turned
-      to stays `inert` until something else renders, so a control on it cannot be
-      focused inside `onPageChange`. The same in 3.2.3. An attempt to open the
-      page before, or right after, the handler reordered page events for a page
-      that turns the book when it becomes reachable (commits 485f2b9, abdf2b0).
-      (2026-12-24)
-- [ ] **FB-D25 Steady turning with `lazyRadius` and component pages still loses
-      turns** (React). Of 9 turns asked for at a steady pace, 6, 7 and 8 were
-      made at radius 1, 2 and 3; 3.2.3 made 5. A turn asked for while a page that
-      would be visible is still a placeholder is dropped. See also FB-D8.
-      (2026-12-24)
-- [ ] **FB-D26 Focus after a control is kept but rendered hidden** (React).
-      When the control that had the focus on the page turned to is blurred and
-      then rendered `hidden` (not removed), focus stays on the document body; the
-      book takes it only when the control is removed or its page is out of sight
-      (`packages/react/src/HTMLFlipBook.tsx`, the visibility test looks at the
-      page, not at the control). Found in review of 27e3104. (2026-12-24)
-- [ ] **FB-D27 Test gaps.** The second `collectWorkingSet()` check in
-      `Render.clear()` has no test that fails without it. Restoring a page's
-      position after a handback can still blur a focused control inside it when
-      the page has to move. The React fuzz against the 3.2.3 binding differs in 7
-      of 400 seeds, in focus only (seeds 74, 158, 342: body in 3.2.3, the book
-      now; 29, 245, 308, 364: the harness focuses a page that is `inert`).
+- [x] **FB-D26 Focus after hiding an arriving control.** When the last
+      control focused on the arriving page was blurred and it or its panel
+      now has `hidden`, the book recovers focus. A visible control that blurs
+      voluntarily still leaves focus alone. (2026-12-24)
+- [x] **FB-D27 Rechecking the working set in `Render.clear()`.** A regression
+      test turns back from a stale copy's `disconnectedCallback` and checks that
+      the engine never hides the owner, even briefly. See [focus during handback
+      and testing](./KNOWN-LIMITATIONS.md#focus-during-handback-and-testing).
       (2026-12-24)
 
 ---

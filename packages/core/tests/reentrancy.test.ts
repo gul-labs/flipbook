@@ -435,6 +435,29 @@ const once = (from: string, request: () => void): void => {
 const portrait = [false, true] as const;
 const landscape = [true, false] as const;
 
+test('FB-D27 disconnecting a stale copy can put its owner back on screen during clear', () => {
+  const { book, pages } = stage(...portrait, true);
+  const owner = pages[2] as HTMLElement;
+  expect(owner.classList.contains('--shown')).toBe(true);
+  testCollection(book).getPage(2).newTemporaryCopy();
+  book.turnToPage(3);
+  let returned = false;
+  let hidden = false;
+  onCallback = (label) => {
+    if (label === 'old2(copy) disconnected') {
+      returned = true;
+      book.turnToPage(2);
+    }
+    if (returned && label === 'old2 class' && !owner.classList.contains('--shown')) hidden = true;
+  };
+  settle();
+  expect(returned).toBe(true);
+  expect(book.getVisiblePages()).toEqual([2]);
+  expect(hidden).toBe(false);
+  onCallback = null;
+  book.destroy();
+});
+
 test('an update from the class callback of a page being loaded keeps its six pages', () => {
   const s = stage(...portrait, true);
   const six = plain(6);
