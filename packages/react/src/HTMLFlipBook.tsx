@@ -771,7 +771,14 @@ export const HTMLFlipBook = forwardRef<FlipBookHandle | null, Omit<HTMLFlipBookP
         if (!isOnPage(focused) || isInSight(focused) !== false) return;
       } else {
         if (own === null || own.cancelled) return;
-        if (own.arrived !== null && isInSight(own.arrived) === true) return;
+        // A retained editor can disappear along with its enclosing panel.
+        // A deliberate blur of a still-visible editor must leave focus alone.
+        if (
+          own.arrived !== null &&
+          isInSight(own.arrived) === true &&
+          !Element.prototype.closest.call(own.arrived, '[hidden]')
+        )
+          return;
       }
       root.focus({ preventScroll: true });
     }, [isOnPage, isInSight, dropRescue]);

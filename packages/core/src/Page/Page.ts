@@ -131,7 +131,6 @@ export class Page {
   private readonly leaf: HTMLElement;
   /** What this page writes to: `leaf`, or one of our own after {@link dispose}. */
   private element: HTMLElement;
-  private copiedElement: HTMLElement | null = null;
 
   private temporaryCopy: Page | null = null;
 
@@ -145,24 +144,12 @@ export class Page {
   private lastBackground: string | undefined = undefined;
 
   /**
-   * True only for the throwaway leaf built by `newTemporaryCopy()`.
-   *
-   * `draw()` re-emits the engine's declarations every frame, so anything the
-   * clone needs in its inline style has to be re-emitted too rather than set once
-   * at clone time. Private, and set by `newTemporaryCopy` on the *other*
-   * instance — legal because TypeScript's `private` is per-class, not
-   * per-instance.
-   */
-  private isTemporaryCopy = false;
-
-  /**
    * Back-reference from a temporary copy to the leaf that owns it (PLAN-3.1
    * B3.2). `null` on every real leaf. The renderer only ever holds the clone
    * (`setFlippingPage`), and `hideTemporaryCopy()` must run on the OWNER —
    * ownership used to exist only owner→clone, so a delta clear that saw the
    * clone leave the working set had no constant-time path to the owner.
-   * Set by `newTemporaryCopy` on the clone (same per-class private access as
-   * `isTemporaryCopy`).
+   * Set by `newTemporaryCopy` on the clone before its first draw.
    */
   private copyOwner: Page | null = null;
 
@@ -268,7 +255,6 @@ export class Page {
       for (const scroll of scrolls) scroll();
 
       const copy = new Page(this.render, copied, this.nowDrawingDensity);
-      copy.isTemporaryCopy = true;
       copy.copyOwner = this;
 
       // Every write above can run the page's own code. If that turned the book, the
@@ -278,7 +264,6 @@ export class Page {
         detach(copied);
         return newer;
       }
-      this.copiedElement = copied;
       this.temporaryCopy = copy;
     }
 
@@ -304,11 +289,11 @@ export class Page {
 
   public hideTemporaryCopy(): void {
     // Forgotten first: removing it runs `disconnectedCallback`.
-    const { copiedElement, temporaryCopy } = this;
-    this.copiedElement = null;
+    const { temporaryCopy } = this;
+    if (!temporaryCopy) return;
     this.temporaryCopy = null;
-    if (copiedElement) detach(copiedElement);
-    temporaryCopy?.dispose();
+    detach(temporaryCopy.leaf);
+    temporaryCopy.dispose();
   }
 
   public draw(tempDensity?: PageDensity): void {
@@ -356,7 +341,7 @@ export class Page {
     // classes. An inline declaration beats every author rule short of
     // `!important`, and `cssText` is not public surface. It also makes the two
     // draw paths agree, which is what made this asymmetry survivable.
-    const commonStyle = `position:absolute;${zIndexStyle}left:0;top:0;width:${pageWidth}px;height:${pageHeight}px;${this.isTemporaryCopy ? 'pointer-events:none;' : ''}`;
+    const commonStyle = `position:absolute;${zIndexStyle}left:0;top:0;width:${pageWidth}px;height:${pageHeight}px;${this.copyOwner ? 'pointer-events:none;' : ''}`;
 
     this.show();
 
@@ -817,8 +802,8 @@ function copyLiveState(original: HTMLElement, clone: HTMLElement): Array<() => v
 const LIVE_EMBEDS = 'video,audio,iframe,embed,object';
 
 /**
- * One pass over the clone, paired by document order with the original (the
- * clone is a synchronous `cloneNode(true)`, so the two lists line up). Runs
+ * Walk the copy so even players added by a custom element are silenced.
+ * Match back to the original by tree position, as for scroll offsets. Runs
  * while the clone is still detached: an `<iframe>` / `<embed>` / `<object>`
  * only loads once it is inserted, so replacing it here means it never does.
  * A media element is different — `cloneNode` copies `src`, and that alone
@@ -837,18 +822,9 @@ function freezeCloneMedia(original: HTMLElement, clone: HTMLElement): HTMLElemen
     return stillOf(original);
   }
 
-  const embeds = (root: HTMLElement): HTMLElement[] =>
-    Array.from(queryAll(root, LIVE_EMBEDS)).filter((el): el is HTMLElement =>
-      isHtml(el, LIVE_EMBEDS),
-    );
-  const sources = embeds(original);
-  const copies = embeds(clone);
-
-  for (let i = 0; i < sources.length; i++) {
-    const source = sources[i];
-    const copy = copies[i];
-    if (source === undefined || copy === undefined) continue;
-
+  for (const copy of queryAll(clone, LIVE_EMBEDS)) {
+    if (!isHtml(copy, LIVE_EMBEDS)) continue;
+    const source = copyOf(copy, clone, original) ?? copy;
     silence(copy);
     // Past the element's own members, like `isHtml`: it has to go.
     Element.prototype.replaceWith.call(copy, stillOf(source));

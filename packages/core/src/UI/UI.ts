@@ -667,11 +667,26 @@ export class UI {
    */
   public updateItems(items: NodeListOf<HTMLElement> | HTMLElement[]): void {
     this.removeHandlers();
-
-    const next = new Set<HTMLElement>(items);
     const generation = this.app[LOAD_GENERATION];
 
     try {
+      // Reject invalid nodes before releasing a single leaf. An ancestor of
+      // the block cannot be inserted into it either (HierarchyRequestError).
+      const next = new Set<HTMLElement>(items);
+      for (const page of next) {
+        const leaf: Partial<HTMLElement> = page;
+        if (
+          !isElement(page) ||
+          Node.prototype.contains.call(page, this.distElement) ||
+          !leaf.style ||
+          !leaf.dataset ||
+          !leaf.classList
+        ) {
+          throw new TypeError('Invalid page element');
+        }
+      }
+      if (this.app[LOAD_GENERATION] !== generation) return;
+
       // Drop only the leaves we adopted, whichever load they came from: one that
       // was superseded half way has left some. `innerHTML = ''` also wiped
       // the render's shadow elements, and it deletes nodes a framework may
@@ -697,22 +712,18 @@ export class UI {
 
       this.adoptAll(items, generation);
     } finally {
-      // Also when a page made one of these calls throw: the book is still there. But
-      // a newer load has bound its own, and `destroy()` wants none.
-      if (this.app[LOAD_GENERATION] === generation) this.setHandlers();
-    }
-    if (this.app[LOAD_GENERATION] !== generation) return;
-
-    // B3.1: adopt/release may restore consumer cssText or bring a leaf whose
-    // inline styles changed while the engine was not looking. This is the
-    // OUTGOING book's cache: a finished update has new Pages, but one that
-    // throws in `pages.load()` keeps these, and they must restamp
-    // (failed-update-redraw.test.ts).
-    if (!this.app.isDestroyed()) {
-      try {
-        this.app[GET_COLLECTION]().invalidateDrawCache();
-      } catch {
-        // NOT_LOADED
+      // A newer load has bound its own handlers, and destroy wants none.
+      if (this.app[LOAD_GENERATION] === generation) {
+        this.setHandlers();
+        // Even a rejected update may follow a host rewrite of the old
+        // pages' inline styles. They must redraw from scratch (B3.1).
+        if (!this.app.isDestroyed()) {
+          try {
+            this.app[GET_COLLECTION]().invalidateDrawCache();
+          } catch {
+            // NOT_LOADED
+          }
+        }
       }
     }
   }
